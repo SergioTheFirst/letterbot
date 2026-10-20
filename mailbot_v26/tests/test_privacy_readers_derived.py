@@ -220,17 +220,17 @@ def test_r2_database_without_emails_table_keeps_payload_subjects(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     db_path = tmp_path / "events_only.sqlite"
-    emitter = ContractEventEmitter(db_path)
-    emitter.emit(
-        EventV1(
-            event_type=EventType.PRIORITY_DECISION_RECORDED,
+    ContractEventEmitter(db_path)  # events_v1 only, no emails table
+    # A row as releases before WP3a stored it: the emitter now drops the subject.
+    with closing(sqlite3.connect(db_path)) as conn:
+        _insert_v1_event(
+            conn,
+            event_type="priority_decision_recorded",
             ts_utc=_NOW.timestamp(),
-            account_id=ACCOUNT,
-            entity_id=None,
             email_id=7,
             payload=_priority_payload("a@vendor.example", "Payload subject", 30),
         )
-    )
+        conn.commit()
 
     with caplog.at_level(logging.WARNING):
         items = KnowledgeAnalytics(db_path).uncertainty_queue_items(

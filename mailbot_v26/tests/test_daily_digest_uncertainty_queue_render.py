@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 from mailbot_v26.config.uncertainty_queue import UncertaintyQueueConfig
@@ -8,6 +11,7 @@ from mailbot_v26.events.contract import EventType, EventV1
 from mailbot_v26.events.emitter import EventEmitter as ContractEventEmitter
 from mailbot_v26.pipeline import daily_digest
 from mailbot_v26.storage.analytics import KnowledgeAnalytics
+from mailbot_v26.storage.knowledge_db import KnowledgeDB
 
 
 def _base_digest_kwargs() -> dict[str, object]:
@@ -35,6 +39,21 @@ def _base_digest_kwargs() -> dict[str, object]:
         trust_bootstrap_hide_action_templates=False,
         regret_minimization_stats=None,
     )
+
+
+def _seed_email_rows(db_path: Path, rows: list[tuple[int, str, str, str]]) -> None:
+    """The email rows the queue reads subjects from (id, account, sender, subject).
+
+    Since WP3a, PRIORITY_DECISION_RECORDED payloads carry no subject
+    (CONSTITUTION VII): the queue takes it from the email's own row.
+    """
+    KnowledgeDB(db_path)
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.executemany(
+            "INSERT INTO emails (id, account_email, from_email, subject) VALUES (?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
 
 
 def _seed_uncertainty_events(emitter: ContractEventEmitter, account_email: str) -> None:
@@ -73,6 +92,13 @@ def _seed_uncertainty_events(emitter: ContractEventEmitter, account_email: str) 
             "offset": timedelta(hours=4),
         },
     ]
+    _seed_email_rows(
+        emitter.db_path,
+        [
+            (idx, account_email, payload["sender"], payload["subject"])
+            for idx, payload in enumerate(payloads, start=1)
+        ],
+    )
     for idx, payload in enumerate(payloads, start=1):
         ts = (now - payload.pop("offset")).timestamp()
         emitter.emit(
@@ -145,6 +171,9 @@ def test_daily_digest_uncertainty_queue_aggregates_scope_accounts(
         subject: str,
         confidence: int,
     ) -> None:
+        _seed_email_rows(
+            db_path, [(int(hours * 10), account_email, sender, subject)]
+        )
         emitter.emit(
             EventV1(
                 event_type=EventType.PRIORITY_DECISION_RECORDED,
