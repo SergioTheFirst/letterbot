@@ -6,6 +6,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
+from mailbot_v26.observability.redact import redact_secrets
+
 logger = logging.getLogger(__name__)
 
 # One-time data migrations, recorded in storage_migrations (R4).
@@ -20,6 +22,15 @@ def normalize_message_id(value: object) -> str | None:
         return None
     text = " ".join(str(value).split())
     return text or None
+
+
+def _stored_error(error: object) -> str | None:
+    """Error text as the error columns keep it: bot tokens masked.
+
+    str(exc) of a failed Bot API call carries the token in its URL. None stays
+    NULL.
+    """
+    return None if error is None else redact_secrets(error)
 
 
 class Storage:
@@ -393,7 +404,7 @@ class Storage:
                 SET status = 'DELIVERY_UNKNOWN', error_last = ?, updated_at = ?
                 WHERE id = ?;
                 """,
-                (error, self._now(), email_id),
+                (_stored_error(error), self._now(), email_id),
             )
 
     def get_email_account(self, email_id: int) -> str | None:
@@ -467,7 +478,13 @@ class Storage:
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (next_deliver_at_utc, attempts, error, self._now(), snooze_id),
+                (
+                    next_deliver_at_utc,
+                    attempts,
+                    _stored_error(error),
+                    self._now(),
+                    snooze_id,
+                ),
             )
 
     def claim_next(self, stages: List[str]) -> Dict[str, Any] | None:
@@ -520,7 +537,7 @@ class Storage:
                 WHERE id = ?;
                 """,
                 (
-                    error,
+                    _stored_error(error),
                     backoff_time.isoformat(),
                     now.isoformat(),
                     queue_id,
@@ -535,7 +552,7 @@ class Storage:
                 SET status = 'ERROR', error_last = ?, updated_at = ?
                 WHERE id = ?;
                 """,
-                (error, self._now(), email_id),
+                (_stored_error(error), self._now(), email_id),
             )
 
     def set_email_delivery_failed(self, email_id: int, error: str) -> None:
@@ -546,7 +563,7 @@ class Storage:
                 SET status = 'DELIVERY_FAILED', error_last = ?, updated_at = ?
                 WHERE id = ?;
                 """,
-                (error, self._now(), email_id),
+                (_stored_error(error), self._now(), email_id),
             )
 
     def persist_email_and_enqueue(
@@ -844,7 +861,12 @@ class Storage:
                     updated_at = ?
                 WHERE id = ?;
                 """,
-                (error, not_before.isoformat(), now.isoformat(), queue_id),
+                (
+                    _stored_error(error),
+                    not_before.isoformat(),
+                    now.isoformat(),
+                    queue_id,
+                ),
             )
 
     def dead_letter_queue_item(self, queue_id: int, email_id: int, error: str) -> None:
@@ -861,7 +883,7 @@ class Storage:
                 SET status = 'ERROR', error_last = ?, updated_at = ?
                 WHERE id = ?;
                 """,
-                (error, now, email_id),
+                (_stored_error(error), now, email_id),
             )
             cursor.execute("DELETE FROM queue WHERE id = ?;", (queue_id,))
             self.conn.commit()
