@@ -97,6 +97,12 @@ from mailbot_v26.telegram import (
 from mailbot_v26.telegram.decision_trace_ui import build_email_actions_keyboard
 from mailbot_v26.telegram.inbound import build_chat_account_scopes
 from mailbot_v26.storage.self_check import run_self_check
+from mailbot_v26.observability.redact import redact_secrets
+from mailbot_v26.storage.privacy_key import (
+    ensure_subject_key,
+    subject_key_id,
+    subject_key_path,
+)
 from mailbot_v26.system.instance_lock import (
     InstanceLock,
     InstanceLockError,
@@ -1597,6 +1603,26 @@ def _acquire_instance_lock_or_exit(db_path: Path) -> InstanceLock:
     return lock
 
 
+def _ensure_subject_hash_key(db_path: Path) -> None:
+    """Create ``<db>.subject.key`` once at startup (worker only, lock held).
+
+    Legacy email_received events keep their subject only as a hash keyed with
+    it; every other process only reads the key. Without one those events
+    carry no hash and reminder chains match them by sender only: a degraded
+    state that is logged, never a startup failure.
+    """
+    try:
+        key = ensure_subject_key(db_path)
+    except Exception:
+        logger.exception(
+            "subject_hash_key_unavailable path=%s reason=unexpected_error",
+            subject_key_path(db_path),
+        )
+        return
+    if key is not None:  # ensure_subject_key logged why there is none
+        logger.info("subject_hash_key_ready key_id=%s", subject_key_id(key))
+
+
 def _process_queue(
     storage: Storage,
     config: BotConfig,
@@ -1777,6 +1803,9 @@ def _process_queue(
         except Exception as queue_exc:
             logger.exception("Queue handling error for email %s", email_id)
             backoff = _queue_backoff_seconds(attempts, queue_exc)
+            # str(queue_exc) may carry the bot token (Bot API URL): events,
+            # error columns, the notice and the log lines get it masked.
+            error_text = redact_secrets(str(queue_exc))
             if delivery_guard is not None and delivery_guard.is_settled:
                 # Telegram already has (or may have) the message; only the
                 # bookkeeping failed. Retry that later; the guard blocks a resend.
@@ -1785,10 +1814,10 @@ def _process_queue(
                     email_id,
                     stage,
                     delivery_guard.outcome,
-                    queue_exc,
+                    error_text,
                 )
                 try:
-                    storage.mark_error(queue_id, str(queue_exc), backoff)
+                    storage.mark_error(queue_id, error_text, backoff)
                 except Exception:
                     logger.exception("Failed to mark error for queue_id %s", queue_id)
                 continue
@@ -1796,7 +1825,7 @@ def _process_queue(
                 if attempts >= max_tg_attempts:
                     error_class = queue_exc.__class__.__name__
                     try:
-                        storage.set_email_delivery_failed(email_id, str(queue_exc))
+                        storage.set_email_delivery_failed(email_id, error_text)
                         storage.mark_done(queue_id)
                     except Exception:
                         logger.exception(
@@ -1814,7 +1843,7 @@ def _process_queue(
                             locale=locale,
                             email_id=email_id,
                             account_email=ctx.account_email,
-                            error_text=str(queue_exc),
+                            error_text=error_text,
                         )
                         payload = _build_system_payload(
                             text=notice,
@@ -1836,7 +1865,7 @@ def _process_queue(
                         email_id,
                         attempts,
                         error_class,
-                        queue_exc,
+                        error_text,
                     )
                     event_emitter.emit(
                         type="telegram_delivery_failed",
@@ -1844,7 +1873,7 @@ def _process_queue(
                         email_id=email_id,
                         payload={
                             "attempts": attempts,
-                            "error": str(queue_exc),
+                            "error": error_text,
                             "error_class": error_class,
                         },
                     )
@@ -1856,7 +1885,7 @@ def _process_queue(
                             email_id=email_id,
                             payload={
                                 "attempts": attempts,
-                                "error": str(queue_exc),
+                                "error": error_text,
                                 "error_class": error_class,
                             },
                         )
@@ -1864,7 +1893,7 @@ def _process_queue(
                     retry_ts = datetime.now(timezone.utc) + timedelta(seconds=backoff)
                     error_class = queue_exc.__class__.__name__
                     try:
-                        storage.mark_error(queue_id, str(queue_exc), backoff)
+                        storage.mark_error(queue_id, error_text, backoff)
                     except Exception:
                         logger.exception(
                             "Failed to mark error for queue_id %s", queue_id
@@ -1884,7 +1913,7 @@ def _process_queue(
                         payload={
                             "attempt": attempts,
                             "backoff_seconds": backoff,
-                            "error": str(queue_exc),
+                            "error": error_text,
                             "error_class": error_class,
                             "next_retry_at_utc": retry_ts.isoformat(),
                         },
@@ -1894,15 +1923,15 @@ def _process_queue(
             _emit_imap_health_event(
                 account_id=account_id or "unknown",
                 subtype="processing_failure",
-                detail=f"{stage} failed: {queue_exc}",
+                detail=f"{stage} failed: {error_text}",
                 email_id=email_id,
                 message_uid=getattr(ctx, "uid", None),
                 attempt_count=attempts,
-                extra_payload={"stage": stage, "error": str(queue_exc)},
+                extra_payload={"stage": stage, "error": error_text},
             )
             if attempts >= max_pipeline_attempts:
                 try:
-                    storage.set_email_error(email_id, str(queue_exc))
+                    storage.set_email_error(email_id, error_text)
                     storage.mark_done(queue_id)
                 except Exception:
                     logger.exception(
@@ -1917,13 +1946,13 @@ def _process_queue(
                     email_id=email_id,
                     message_uid=getattr(ctx, "uid", None),
                     attempt_count=attempts,
-                    extra_payload={"stage": stage, "error": str(queue_exc)},
+                    extra_payload={"stage": stage, "error": error_text},
                 )
                 _fail_open_process(config, processor, ctx, storage=storage)
                 _cleanup_pipeline_cache(email_id)
                 continue
             try:
-                storage.mark_error(queue_id, str(queue_exc), backoff)
+                storage.mark_error(queue_id, error_text, backoff)
             except Exception:
                 logger.exception("Failed to mark error for queue_id %s", queue_id)
             logger.warning(
@@ -2356,6 +2385,7 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                 "(do not install into Program Files) and restart."
             )
             sys.exit(2)
+        _ensure_subject_hash_key(Path(config.storage.db_path))
 
         print("\n" + "=" * 60)
         print(f"LETTERBOT.RU {__version__} - STARTING")
