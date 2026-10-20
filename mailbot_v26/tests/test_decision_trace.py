@@ -55,7 +55,7 @@ def _common_monkeypatches(monkeypatch, db_path) -> None:
     )
 
 
-def test_decision_trace_persists_prompt_and_response(monkeypatch, tmp_path) -> None:
+def test_decision_trace_persists_response_but_not_prompt(monkeypatch, tmp_path) -> None:
     db_path = tmp_path / "decision_trace.sqlite"
     _common_monkeypatches(monkeypatch, db_path)
     monkeypatch.setattr(processor, "enqueue_tg", lambda **kwargs: None)
@@ -79,7 +79,9 @@ def test_decision_trace_persists_prompt_and_response(monkeypatch, tmp_path) -> N
             LIMIT 1
             """).fetchone()
 
-    assert row == ("FULL PROMPT\nline2", '{"output":"result"}')
+    # WP3a (integrator decision D1): the prompt holds the raw email body and has
+    # no reader, so it is never stored; the response stays (metrics count empties).
+    assert row == ("", '{"output":"result"}')
 
 
 def test_decision_trace_does_not_change_telegram_payload(monkeypatch, tmp_path) -> None:

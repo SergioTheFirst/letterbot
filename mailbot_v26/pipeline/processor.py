@@ -106,6 +106,7 @@ from mailbot_v26.insights.temporal_reasoning import (
 from mailbot_v26.insights.trust_score import TrustScoreCalculator
 from mailbot_v26.events.contract import EventType, EventV1
 from mailbot_v26.events.emitter import EventEmitter as ContractEventEmitter
+from mailbot_v26.events.privacy import scrub_email_received
 from mailbot_v26.observability import get_logger
 from mailbot_v26.telegram_utils import (
     cap_telegram_text,
@@ -130,6 +131,7 @@ from mailbot_v26.observability.metrics import (
     SystemHealthSnapshotter,
 )
 from mailbot_v26.observability.processing_span import ProcessingSpanRecorder
+from mailbot_v26.observability.redact import redact_secrets
 from mailbot_v26.observability.notification_sla import (
     NotificationAlertStore,
     NotificationSLAResult,
@@ -5275,7 +5277,7 @@ def build_telegram_payload(
             type="telegram_empty_summary",
             timestamp=context.received_at,
             email_id=context.email_id,
-            payload={"summary": context.body_summary},
+            payload={"summary_chars": len(str(context.body_summary or ""))},
         )
 
     has_minimal_display_data = bool(
@@ -7316,7 +7318,6 @@ def _record_analytics(
                 )
 
     try:
-        prompt_full = _read_llm_field(llm_result, "prompt_full", "") or ""
         response_full = (
             _read_llm_field(llm_result, "response_full", "")
             or _read_llm_field(llm_result, "llm_response", "")
@@ -7330,7 +7331,6 @@ def _record_analytics(
             signal_printable_ratio=signal_quality.printable_ratio,
             signal_quality_score=signal_quality.quality_score,
             signal_fallback_used=fallback_used,
-            prompt_full=prompt_full,
             llm_provider=llm_provider or "unknown",
             llm_model=llm_model,
             response_full=response_full,
@@ -7604,7 +7604,6 @@ def _record_analytics(
                 metadata={
                     "email_id": message_id,
                     "from_email": from_email,
-                    "subject": subject,
                 },
             )
             baseline_value, _ = context_store.recompute_email_frequency(
@@ -8530,7 +8529,9 @@ def process_message(
                     account_id=account_email,
                     entity_id=contract_event_entity_id,
                     email_id=message_id,
-                    payload={**contract_event_payload, "engine": "llm"},
+                    payload=scrub_email_received(
+                        {**contract_event_payload, "engine": "llm"}
+                    ),
                 )
             except Exception as exc:  # pragma: no cover - defensive logging
                 logger.error("contract_event_emit_failed", error=str(exc))
@@ -8652,7 +8653,6 @@ def process_message(
                     "doc_number": decision.facts.get("doc_number"),
                     "amount": decision.facts.get("amount"),
                     "sender_email": from_email,
-                    "subject": subject,
                     "context": decision.context,
                     "duplicate_of_email_id": (
                         duplicate_event.get("email_id") if duplicate_event else None
@@ -8940,7 +8940,9 @@ def process_message(
                 account_id=account_email,
                 entity_id=contract_event_entity_id,
                 email_id=message_id,
-                payload={**contract_event_payload, "engine": priority_engine_label},
+                payload=scrub_email_received(
+                    {**contract_event_payload, "engine": priority_engine_label}
+                ),
             )
         except Exception as exc:  # pragma: no cover - defensive logging
             logger.error("contract_event_emit_failed", error=str(exc))
@@ -9287,7 +9289,6 @@ def process_message(
                 "priority": priority,
                 "confidence": confidence_percent,
                 "sender": from_email or "",
-                "subject": subject or "",
                 "engine": priority_engine_for_event,
             },
         )
@@ -9674,10 +9675,12 @@ def process_message(
                     success=True,
                 )
         except Exception as exc:
+            # str(exc) may carry the bot token (request URL): mask it once.
+            error_text = redact_secrets(str(exc))
             change = system_health.update_component(
                 "Telegram",
                 False,
-                reason=str(exc) or "Telegram send failed",
+                reason=error_text or "Telegram send failed",
             )
             _notify_system_mode_change(
                 change=change,
@@ -9688,7 +9691,7 @@ def process_message(
                 type="telegram_delivery_failed",
                 timestamp=received_at,
                 email_id=message_id,
-                payload={"error": str(exc)},
+                payload={"error": error_text},
             )
             _emit_contract_event(
                 EventType.TELEGRAM_FAILED,
@@ -9697,7 +9700,7 @@ def process_message(
                 entity_id=entity_resolution.entity_id if entity_resolution else None,
                 email_id=message_id,
                 payload={
-                    "error": str(exc),
+                    "error": error_text,
                     "delivered": False,
                     "occurred_at_utc": delivery_ts,
                     "mode": "html",
@@ -9711,7 +9714,7 @@ def process_message(
                 "processing_error",
                 stage="telegram",
                 email_id=message_id,
-                error=str(exc),
+                error=error_text,
             )
             raise
         if telegram_delivered:

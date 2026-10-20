@@ -9,6 +9,10 @@ from mailbot_v26.observability import get_logger
 
 logger = get_logger("mailbot")
 
+# Integrator decision D1 (WP3a): the LLM prompt holds the raw email body and
+# nothing reads it back, so prompt_full is stored empty (CONSTITUTION VII).
+_PROMPT_NOT_STORED = ""
+
 
 @dataclass(slots=True)
 class DecisionTraceWriter:
@@ -59,7 +63,6 @@ class DecisionTraceWriter:
         signal_printable_ratio: float,
         signal_quality_score: float,
         signal_fallback_used: bool,
-        prompt_full: str,
         llm_provider: str,
         llm_model: str,
         response_full: str,
@@ -103,7 +106,7 @@ class DecisionTraceWriter:
                         signal_fallback_used,
                         llm_provider,
                         llm_model,
-                        prompt_full,
+                        _PROMPT_NOT_STORED,
                         response_full,
                         priority,
                         action_line,
