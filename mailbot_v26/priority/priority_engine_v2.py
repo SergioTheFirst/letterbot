@@ -3,6 +3,8 @@ from __future__ import annotations
 import configparser
 import logging
 import re
+import threading
+import time
 from dataclasses import asdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -94,6 +96,10 @@ _PRIORITY_CONFIG_SECTION = "priority_v2"
 _VIP_CONFIG_SECTION = "vip_senders"
 _DEFAULT_CONFIG_DIR = default_config_dir()
 _LOGGER = logging.getLogger(__name__)
+# A subject-hash key that could not be loaded is looked up again at most this
+# often, so a transient read error does not switch cross-sender reminder-chain
+# matching off until the worker restarts.
+_SUBJECT_KEY_RETRY_SECONDS = 300.0
 
 
 def _load_ini_with_fallback(config_dir: Path) -> configparser.ConfigParser:
@@ -259,7 +265,8 @@ class PriorityEngineV2:
         self._vip_senders = vip_senders or load_vip_senders()
         self._fact_extractor = FactExtractor()
         self._subject_key: bytes | None = None
-        self._subject_key_loaded = False
+        self._subject_key_retry_at: float | None = None
+        self._subject_key_lock = threading.Lock()
 
     def compute(
         self,
@@ -683,25 +690,46 @@ class PriorityEngineV2:
         return count
 
     def _subject_hash_key(self) -> bytes | None:
-        """Subject-hash key of the events database: read-only, loaded once.
+        """Subject-hash key of the events database: read-only, kept once loaded.
 
         Only the worker creates the key (storage.privacy_key). Without it,
         events that carry only a subject hash join a reminder chain only from
-        the same sender; that degraded state is logged once per engine.
+        the same sender. That degraded state is logged once per engine; the
+        key is looked up again at most every _SUBJECT_KEY_RETRY_SECONDS, and a
+        key found later is logged and kept.
         """
-        if self._subject_key_loaded:
-            return self._subject_key
-        self._subject_key_loaded = True
-        db_path = getattr(self._analytics, "path", None)
-        key = load_subject_key(db_path) if db_path is not None else None
-        if key is None:
-            _LOGGER.warning(
-                "subject_hash_key_unavailable path=%s "
-                "effect=reminder_chain_cross_sender_subject_matching_off",
-                subject_key_path(db_path) if db_path is not None else "unknown",
-            )
-        self._subject_key = key
-        return key
+        key = self._subject_key
+        if key is not None:
+            return key
+        with self._subject_key_lock:
+            if self._subject_key is not None:
+                return self._subject_key
+            now = time.monotonic()
+            retry_at = self._subject_key_retry_at
+            if retry_at is not None and now < retry_at:
+                return None
+            db_path = getattr(self._analytics, "path", None)
+            key = load_subject_key(db_path) if db_path is not None else None
+            key_path = subject_key_path(db_path) if db_path is not None else "unknown"
+            if key is None:
+                if retry_at is None:
+                    _LOGGER.warning(
+                        "subject_hash_key_unavailable path=%s "
+                        "effect=reminder_chain_cross_sender_subject_matching_off "
+                        "retry_seconds=%d",
+                        key_path,
+                        _SUBJECT_KEY_RETRY_SECONDS,
+                    )
+                self._subject_key_retry_at = now + _SUBJECT_KEY_RETRY_SECONDS
+                return None
+            if retry_at is not None:
+                _LOGGER.info(
+                    "subject_hash_key_loaded path=%s "
+                    "effect=reminder_chain_cross_sender_subject_matching_on",
+                    key_path,
+                )
+            self._subject_key = key
+            return key
 
     def _mail_type_boost(self, mail_type: str) -> tuple[int, str | None]:
         if mail_type == "INVOICE_FINAL":

@@ -5,8 +5,9 @@ carry ``subject_hash`` (HMAC of the normalized subject; the key lives next to
 the database, see mailbot_v26.storage.privacy_key). PriorityEngineV2 must build
 the same reminder chains from them as from raw rows, which
 test_privacy_reader_characterization.py pins. Without the key such rows never
-match by subject: cross-sender matching is off for them and that degraded
-state is logged once. Raw rows need no key.
+match by subject: cross-sender matching is off for them, that degraded state
+is logged once and the key is looked up again every few minutes. Raw rows
+need no key.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from mailbot_v26.events.privacy import scrub_legacy_payload
+from mailbot_v26.priority import priority_engine_v2
 from mailbot_v26.priority.priority_engine_v2 import (
     PriorityEngineV2,
     PriorityV2Config,
@@ -76,18 +78,25 @@ def _raw(payload: dict[str, object]) -> dict[str, object]:
     return dict(payload)
 
 
-def _legacy_rows(
-    payloads: list[dict[str, object]],
-    transform: Callable[[dict[str, object]], dict[str, object]],
-) -> list[dict[str, object]]:
+_Transform = Callable[[dict[str, object]], dict[str, object]]
+
+
+def _window_rows(entries: list[tuple[dict[str, object], _Transform]]) -> list[dict[str, object]]:
+    """Legacy email_received rows, newest first, each stored through its transform."""
     return [
         {
             "type": "email_received",
             "timestamp": (_NOW - timedelta(hours=hours_ago)).isoformat(),
             "payload": json.dumps(transform(payload), ensure_ascii=False),
         }
-        for hours_ago, payload in enumerate(payloads, start=1)
+        for hours_ago, (payload, transform) in enumerate(entries, start=1)
     ]
+
+
+def _legacy_rows(
+    payloads: list[dict[str, object]], transform: _Transform
+) -> list[dict[str, object]]:
+    return _window_rows([(payload, transform) for payload in payloads])
 
 
 def _engine(db_path: Path, rows: list[dict[str, object]]) -> PriorityEngineV2:
@@ -133,6 +142,41 @@ def _key_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
         for record in caplog.records
         if record.levelno >= logging.WARNING and _KEY_UNAVAILABLE in record.getMessage()
     ]
+
+
+def _engine_messages(caplog: pytest.LogCaptureFixture, event: str) -> list[str]:
+    """Messages of the engine's own logger that name ``event``."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == priority_engine_v2.__name__ and event in record.getMessage()
+    ]
+
+
+def _count_key_loads(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Record every subject-key lookup of the engine; the real lookup still runs."""
+    loads: list[object] = []
+    real_load = priority_engine_v2.load_subject_key
+
+    def counting_load(db_path: Path | str) -> bytes | None:
+        loads.append(db_path)
+        return real_load(db_path)
+
+    monkeypatch.setattr(priority_engine_v2, "load_subject_key", counting_load)
+    return loads
+
+
+def _chain_flags(engine: PriorityEngineV2, *, subject: str) -> dict[str, bool]:
+    """Reminder-chain signals as evaluate_signals gives them to the decision trace."""
+    signals = engine.evaluate_signals(
+        subject=subject,
+        body_text="",
+        from_email=_SENDER,
+        mail_type="UNKNOWN",
+        received_at=_NOW,
+        commitments=[],
+    )
+    return {name: signals[name] for name in ("REMINDER_CHAIN_2PLUS", "REMINDER_CHAIN_3PLUS")}
 
 
 def _scrub_legacy_in_place(db_path: Path, *, subject_key: bytes | None) -> None:
@@ -230,6 +274,108 @@ def test_r1_without_the_key_hashed_rows_match_only_the_same_sender(
 
     _write_key(db_path)
     assert _chain(_engine(db_path, rows), subject=_SUBJECT) == "3"
+
+
+@pytest.mark.parametrize("hashed_first", [True, False], ids=["hashed_first", "raw_first"])
+def test_r1_without_the_key_raw_rows_of_a_mixed_window_still_match(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, hashed_first: bool
+) -> None:
+    # The missing key turns off the hashed rows only: a raw row of the same
+    # window keeps matching by subject, whichever of them the engine meets
+    # first and on every later email.
+    db_path = tmp_path / "unkeyed.sqlite"
+    first_baseline, second_baseline = _baseline_payloads()
+    candidates = [
+        (_candidate("RE: " + _SUBJECT), _hashed),
+        (_candidate("Re: " + _SUBJECT), _raw),
+    ]
+    if not hashed_first:
+        candidates.reverse()
+    rows = _window_rows([(first_baseline, _hashed), (second_baseline, _raw), *candidates])
+    engine = _engine(db_path, rows)
+
+    with caplog.at_level(logging.WARNING):
+        first = _chain(engine, subject=_SUBJECT)
+        second = _chain(engine, subject=_SUBJECT)
+
+    assert (first, second) == ("3", "3")  # two same-sender reminders + the raw row
+    assert len(_key_warnings(caplog)) == 1
+
+    _write_key(db_path)
+    assert _chain(_engine(db_path, rows), subject=_SUBJECT) == "4"
+
+
+@pytest.mark.parametrize(
+    ("current", "row_subject"),
+    [
+        (_SUBJECT, "Re: " + _SUBJECT),
+        # Normalization strips one prefix: a second pass on either side
+        # would lose this match.
+        ("Re: Re: Reminder: Invoice 42", "Fwd: Re: Reminder: Invoice 42"),
+    ],
+)
+def test_r1_key_is_read_once_and_signals_match_compute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, current: str, row_subject: str
+) -> None:
+    db_path = tmp_path / "keyed.sqlite"
+    _write_key(db_path)
+    loads = _count_key_loads(monkeypatch)
+    payloads = [*_baseline_payloads(), _candidate(row_subject)]
+
+    raw_engine = _engine(db_path, _legacy_rows(payloads, _raw))
+    raw_flags = _chain_flags(raw_engine, subject=current)
+    assert _chain(raw_engine, subject=current) == "3"
+    assert loads == []  # raw rows never need the key
+
+    hashed_engine = _engine(db_path, _legacy_rows(payloads, _hashed))
+    assert _chain(hashed_engine, subject=current) == "3"
+    assert _chain(hashed_engine, subject=current) == "3"
+    # evaluate_signals feeds the decision trace: same chain as compute().
+    assert _chain_flags(hashed_engine, subject=current) == raw_flags
+    assert raw_flags == {"REMINDER_CHAIN_2PLUS": True, "REMINDER_CHAIN_3PLUS": True}
+    assert len(loads) == 1
+
+
+@pytest.mark.parametrize("key_state", ["missing", "unreadable", "invalid"])
+def test_r1_key_found_later_is_used_without_a_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    key_state: str,
+) -> None:
+    db_path = tmp_path / "late.sqlite"
+    key_path = subject_key_path(db_path)
+    if key_state == "unreadable":
+        key_path.mkdir()  # reading a folder fails like a locked key file
+    elif key_state == "invalid":
+        key_path.write_text("not a key\n", encoding="ascii")
+    retry_seconds = priority_engine_v2._SUBJECT_KEY_RETRY_SECONDS
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(priority_engine_v2.time, "monotonic", lambda: clock["now"])
+    loads = _count_key_loads(monkeypatch)
+    rows = _legacy_rows([*_baseline_payloads(), _candidate("Re: " + _SUBJECT)], _hashed)
+    engine = _engine(db_path, rows)
+
+    with caplog.at_level(logging.INFO):
+        assert _chain(engine, subject=_SUBJECT) == "2"  # same sender only
+        clock["now"] += retry_seconds
+        assert _chain(engine, subject=_SUBJECT) == "2"  # looked up again, still unusable
+        assert len(loads) == 2
+        if key_path.is_dir():
+            key_path.rmdir()
+        _write_key(db_path)
+        clock["now"] += retry_seconds - 1
+        assert _chain(engine, subject=_SUBJECT) == "2"  # not looked up again yet
+        assert len(loads) == 2
+        clock["now"] += 1
+        assert _chain(engine, subject=_SUBJECT) == "3"
+        assert _chain(engine, subject=_SUBJECT) == "3"
+
+    assert len(loads) == 3  # a loaded key is kept
+    # The degraded state is logged once however often the key is looked up.
+    assert len(_engine_messages(caplog, _KEY_UNAVAILABLE)) == 1
+    assert len(_engine_messages(caplog, "subject_hash_key_loaded")) == 1
+    assert _SUBJECT_KEY_HEX not in caplog.text
 
 
 def test_r1_raw_rows_need_no_key_and_log_nothing(
