@@ -307,6 +307,22 @@ CREATE TABLE IF NOT EXISTS events_backfill_state (
     completed_at TEXT
 );
 
+-- WP3a one-time privacy scrub of stored rows (storage/privacy_scrub.py, which
+-- creates it with the same columns): phase, per-table cursor and counts only.
+CREATE TABLE IF NOT EXISTS privacy_scrub_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    scrub_version INTEGER NOT NULL,
+    phase TEXT NOT NULL,
+    cursor_json TEXT NOT NULL DEFAULT '{}',
+    counts_json TEXT NOT NULL DEFAULT '{}',
+    backup_path TEXT,
+    key_id TEXT,
+    started_at TEXT,
+    updated_at TEXT,
+    completed_at TEXT,
+    last_error TEXT
+);
+
 CREATE TABLE IF NOT EXISTS commitments (
     id INTEGER PRIMARY KEY,
     email_row_id INTEGER NOT NULL,

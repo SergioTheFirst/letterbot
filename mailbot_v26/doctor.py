@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mailbot_v26.deps import DependencyError, require_runtime_for
+from mailbot_v26.storage.privacy_scrub import privacy_scrub_status
 from mailbot_v26.storage.sqlite_uri import sqlite_readonly_uri
 from mailbot_v26.config_loader import (
     ACCOUNT_ID_PATTERN,
@@ -222,6 +223,7 @@ def run_doctor_checks(
 
     storage_entry = _check_sqlite(config_data.get("db_path"))
     entries.append(storage_entry)
+    entries.extend(_check_privacy_backups(config_data.get("db_path")))
 
     telegram_entry = _check_telegram(config_data.get("telegram_bot_token"))
     entries.append(telegram_entry)
@@ -725,6 +727,43 @@ def _check_sqlite(db_path: object) -> DoctorEntry:
             _ui_text(en=f"missing tables: {joined}", ru=f"нет таблиц: {joined}"),
         )
     return DoctorEntry("SQLite", "OK", str(path))
+
+
+def _check_privacy_backups(db_path: object) -> list[DoctorEntry]:
+    """One line while backup archives made before the WP3a privacy scrub exist.
+
+    Those archives hold the database as it was, possibly with the Telegram
+    bot token inside stored error texts: the user should rotate the token.
+    Read-only (the scrub marker); names no archive and shows no secret.
+    """
+    if not db_path:
+        return []
+    try:
+        status = privacy_scrub_status(Path(str(db_path)))
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.warning("doctor_privacy_scrub_status_failed error_class=%s", type(exc).__name__)
+        return []
+    if status.old_backups <= 0:
+        return []
+    count = status.old_backups
+    return [
+        DoctorEntry(
+            "Backups",
+            "WARN",
+            _ui_text(
+                en=(
+                    f"{count} backup archive(s) made before the privacy cleanup may contain "
+                    "the Telegram bot token: revoke it in @BotFather, put the new token into "
+                    "accounts.ini, then delete those archives"
+                ),
+                ru=(
+                    f"{count} архив(ов) резервных копий, сделанных до очистки приватных данных, "
+                    "могут содержать токен Telegram-бота: отзовите его в @BotFather, укажите "
+                    "новый токен в accounts.ini и удалите эти архивы"
+                ),
+            ),
+        )
+    ]
 
 
 def _check_telegram(bot_token: object) -> DoctorEntry:

@@ -8,6 +8,8 @@ computed on this request:
   schema check of --compat (versions and status only, never file text);
 - config-ready: config_bootstrap.config_ready_findings;
 - cleanup --status: tools.cleanup.cleanup_status on a read-only connection;
+- privacy_scrub --status: storage.privacy_scrub.privacy_scrub_status (the
+  WP3a scrub marker, read-only; counts and phases only);
 - version, and doctor --print-lan-url from settings.ini [web].
 GET /api/commands/<command> returns the same results as JSON.
 
@@ -35,6 +37,7 @@ from mailbot_v26.config_yaml import (
     load_config as load_yaml_config,
     validate_config_with_hints,
 )
+from mailbot_v26.storage.privacy_scrub import privacy_scrub_status
 from mailbot_v26.tools.cleanup import PROTECTED_EVENT_TYPES, PROTECTED_TABLES, cleanup_status
 from mailbot_v26.tools.config_bootstrap import (
     ConfigFinding,
@@ -169,6 +172,31 @@ def cleanup_result(db_path: Path) -> dict[str, object]:
     }
 
 
+def privacy_result(db_path: Path) -> dict[str, object]:
+    """privacy_scrub --status: the scrub marker on a read-only connection."""
+    command = "privacy_scrub --status"
+    try:
+        status = privacy_scrub_status(db_path)
+    except Exception as exc:
+        return _failed(command, exc)
+    if status.state == "missing_db":
+        return {"command": command, "state": "missing_db", "db_path": str(status.db_path)}
+    verify = status.last_verify
+    return {
+        "command": command,
+        "state": status.state,
+        "done": status.state == "done",
+        "changed_total": sum(int(count or 0) for count in status.changed.values()),
+        "pending_total": sum(int(count or 0) for count in status.pending.values()),
+        "backup_kept": status.backup_exists,
+        "old_backups": status.old_backups,
+        "last_error": status.last_error or "",
+        "verify_ok": bool(verify.get("ok")) if verify else None,
+        "verify_at": str(verify.get("at") or "") if verify else "",
+        "verify_detail": str(verify.get("detail") or "") if verify else "",
+    }
+
+
 def version_result() -> dict[str, object]:
     return {"command": "version", "version": get_version()}
 
@@ -197,6 +225,7 @@ def _results(app: Any) -> dict[str, dict[str, object]]:
         "validate": validate_result(config_dir),
         "ready": ready_result(config_dir),
         "cleanup": cleanup_result(Path(app.config["DB_PATH"])),
+        "privacy": privacy_result(Path(app.config["DB_PATH"])),
         "version": version_result(),
         "lan": lan_result(config_dir),
     }
@@ -271,6 +300,10 @@ def register_commands_routes(app: Any) -> None:
     @app.route("/api/commands/cleanup-status", methods=["GET"])
     def api_commands_cleanup_status():
         return _api(app, lambda: cleanup_result(Path(app.config["DB_PATH"])))
+
+    @app.route("/api/commands/privacy-scrub-status", methods=["GET"])
+    def api_commands_privacy_scrub_status():
+        return _api(app, lambda: privacy_result(Path(app.config["DB_PATH"])))
 
     @app.route("/api/commands/version", methods=["GET"])
     def api_commands_version():

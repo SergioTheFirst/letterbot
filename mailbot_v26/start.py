@@ -96,6 +96,7 @@ from mailbot_v26.telegram import (
 )
 from mailbot_v26.telegram.decision_trace_ui import build_email_actions_keyboard
 from mailbot_v26.telegram.inbound import build_chat_account_scopes
+from mailbot_v26.storage.privacy_scrub import maybe_run_privacy_scrub
 from mailbot_v26.storage.self_check import run_self_check
 from mailbot_v26.system.instance_lock import (
     InstanceLock,
@@ -2484,6 +2485,29 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
             maybe_backfill_events(processor_module.DB_PATH)
         except Exception:
             logger.exception("events_backfill_failed")
+
+        # WP3a one-time privacy scrub of stored rows (later starts: new rows
+        # only); never stops the worker, a failure is retried next start.
+        try:
+            privacy_scrub = maybe_run_privacy_scrub(
+                processor_module.DB_PATH,
+                backups_dir=app_root() / "backups",
+                announce=lambda rows: print(
+                    f"[INFO] One-time privacy cleanup of {rows} stored event rows: "
+                    "startup may take a few minutes."
+                ),
+            )
+            if privacy_scrub.degraded:
+                print(
+                    f"[WARN] Privacy cleanup of stored events is not finished "
+                    f"({privacy_scrub.status}); Letterbot retries at the next start."
+                )
+        except Exception as exc:
+            logger.error("privacy_scrub_startup_failed error_class=%s", type(exc).__name__)
+            print(
+                f"[WARN] Privacy cleanup of stored events failed ({type(exc).__name__}); "
+                "Letterbot retries at the next start."
+            )
 
         state = StateManager(CURRENT_DIR / "state.json")
         processor = MessageProcessor(config=config, state=state)

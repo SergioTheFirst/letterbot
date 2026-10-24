@@ -35,6 +35,8 @@ RAW_TEXT_KEYS: frozenset[str] = frozenset({"subject", "body_summary"})
 # A raw summary is replaced by its length under SUMMARY_CHARS_KEY.
 SUMMARY_KEY = "summary"
 SUMMARY_CHARS_KEY = "summary_chars"
+# Keys no scrubbed payload holds at any depth.
+FORBIDDEN_KEYS: frozenset[str] = RAW_TEXT_KEYS | {SUMMARY_KEY}
 
 SUBJECT_HASH_HEX_CHARS = 32
 LEGACY_SUBJECT_HASH_TYPE = "email_received"
@@ -141,7 +143,36 @@ def _drop_raw_text(value: Any) -> Any:
 
 
 def _scrub_common(payload: Mapping[str, Any]) -> dict[str, Any]:
-    return redact_payload(_drop_raw_text(payload))
+    return scrub_json_value(payload)
+
+
+def scrub_json_value(value: Any) -> Any:
+    """Privacy scrub of any decoded JSON value (object, array, string, number).
+
+    The rule every event payload follows, for values that are not a payload
+    object (a stored array or string): raw text keys dropped at every depth,
+    a summary replaced by its length, tokens masked.
+    """
+    return redact_payload(_drop_raw_text(value))
+
+
+def contains_raw_text(value: Any) -> bool:
+    """True while ``value`` holds a FORBIDDEN_KEYS key at any depth."""
+    if isinstance(value, Mapping):
+        return any(
+            key in FORBIDDEN_KEYS or contains_raw_text(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, (list, tuple)):
+        return any(contains_raw_text(item) for item in value)
+    return False
+
+
+def contains_secret(text: object) -> bool:
+    """True while ``text`` (a string; other values are never secrets) holds a token."""
+    if not isinstance(text, str) or not text:
+        return False
+    return redact_secrets(text) != text
 
 
 def _type_value(event_type: EventType | str) -> str:
@@ -201,16 +232,20 @@ def scrub_legacy_payload(
 
 
 __all__ = [
+    "FORBIDDEN_KEYS",
     "LEGACY_SUBJECT_HASH_TYPE",
     "RAW_TEXT_KEYS",
     "SUBJECT_HASH_HEX_CHARS",
     "SUMMARY_CHARS_KEY",
     "SUMMARY_KEY",
     "TEXT_MARKERS",
+    "contains_raw_text",
+    "contains_secret",
     "count_words",
     "normalize_reminder_subject",
     "redact_payload",
     "scrub_email_received",
+    "scrub_json_value",
     "scrub_legacy_payload",
     "scrub_payload",
     "subject_hash",

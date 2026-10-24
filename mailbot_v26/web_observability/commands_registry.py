@@ -133,6 +133,24 @@ ENTRIES: tuple[CommandEntry, ...] = (
         reason="writes_data",
     ),
     CommandEntry("backfill-events", "data", module="mailbot_v26.tools.backfill_events", reason="writes_data"),
+    CommandEntry(
+        "privacy-scrub-status",
+        "data",
+        module="mailbot_v26.tools.privacy_scrub",
+        args="--status",
+        options=("--status",),
+        href="/commands#privacy-scrub-status",
+        place="panel",
+    ),
+    CommandEntry(
+        "privacy-scrub",
+        "data",
+        module="mailbot_v26.tools.privacy_scrub",
+        args="--run",
+        options=("--run", "--verify", "--db", "--backups-dir"),
+        db_flag="--db",
+        reason="writes_data",
+    ),
     # Developer and release tools
     CommandEntry(
         "start",
@@ -366,6 +384,24 @@ _EN: dict[str, str] = {
     "cleanup.target": "{table} ({name}): older than {days} days: {count}",
     "cleanup.not_created": "{table} ({name}): table not created yet",
     "cleanup.protected": "Never deleted: {count} event types and the tables {tables}.",
+    "privacy.title": "Privacy cleanup of stored events (privacy_scrub --status)",
+    "privacy.missing_db": "Database not found; nothing to clean.",
+    "privacy.not_started": (
+        "Not run yet: Letterbot runs it at its next start ({count} stored rows to check)."
+    ),
+    "privacy.done": "Done: stored events keep no email subjects, summaries or bot tokens.",
+    "privacy.in_progress": "Not finished (step: {phase}). Letterbot continues at its next start.",
+    "privacy.changed": "Rows cleaned: {count}",
+    "privacy.pending": "Rows added since the last run, checked at the next start: {count}",
+    "privacy.verify_ok": "Last check: nothing left to clean ({at}).",
+    "privacy.verify_failed": "Last check found rows to clean ({at}): {detail}",
+    "privacy.backup": "A copy of the database from before the cleanup is kept until it finishes.",
+    "privacy.error": "Last problem: {error}",
+    "privacy.old_backups": (
+        "{count} backup archive(s) made before the cleanup may contain the Telegram bot "
+        "token: revoke it in @BotFather, put the new token into accounts.ini, then delete "
+        "those archives."
+    ),
     "version.title": "Version (version)",
     "version.text": "LetterBot.ru {version}",
     "lan.title": "Address for other devices (doctor --print-lan-url)",
@@ -431,6 +467,14 @@ _EN: dict[str, str] = {
     "purpose.backfill-events": (
         "Rebuild missing events from the stored e-mails (database.sqlite in the "
         "current folder)."
+    ),
+    "purpose.privacy-scrub-status": (
+        "Show how far the one-time cleanup of email subjects, summaries and bot "
+        "tokens from stored events has got."
+    ),
+    "purpose.privacy-scrub": (
+        "Run that cleanup now, with Letterbot stopped (Letterbot also runs it at "
+        "start; --verify only checks and changes nothing)."
     ),
     "purpose.start": "Run the mail worker directly (what starting Letterbot runs).",
     "purpose.web": "Start only the dashboard.",
@@ -530,6 +574,25 @@ _RU: dict[str, str] = {
     "cleanup.target": "{table} ({name}): старше {days} дн.: {count}",
     "cleanup.not_created": "{table} ({name}): таблица ещё не создана",
     "cleanup.protected": "Никогда не удаляются: {count} типов событий и таблицы {tables}.",
+    "privacy.title": "Очистка сохранённых событий от приватных данных (privacy_scrub --status)",
+    "privacy.missing_db": "База данных не найдена; очищать нечего.",
+    "privacy.not_started": (
+        "Ещё не выполнялась: Letterbot выполнит её при следующем запуске "
+        "(сохранённых записей для проверки: {count})."
+    ),
+    "privacy.done": "Готово: в сохранённых событиях нет тем писем, кратких содержаний и токенов ботов.",
+    "privacy.in_progress": "Не завершена (шаг: {phase}). Letterbot продолжит при следующем запуске.",
+    "privacy.changed": "Очищено записей: {count}",
+    "privacy.pending": "Записей добавлено после прошлого прохода, проверятся при следующем запуске: {count}",
+    "privacy.verify_ok": "Последняя проверка: очищать больше нечего ({at}).",
+    "privacy.verify_failed": "Последняя проверка нашла записи для очистки ({at}): {detail}",
+    "privacy.backup": "Копия базы данных до очистки хранится, пока очистка не завершится.",
+    "privacy.error": "Последняя проблема: {error}",
+    "privacy.old_backups": (
+        "Архивов резервных копий, сделанных до очистки, которые могут содержать токен "
+        "Telegram-бота: {count}. Отзовите токен в @BotFather, укажите новый в accounts.ini "
+        "и удалите эти архивы."
+    ),
     "version.title": "Версия (version)",
     "version.text": "LetterBot.ru {version}",
     "lan.title": "Адрес для других устройств (doctor --print-lan-url)",
@@ -592,6 +655,14 @@ _RU: dict[str, str] = {
     "purpose.backfill-events": (
         "Восстановить недостающие события по сохранённым письмам (database.sqlite "
         "в текущей папке)."
+    ),
+    "purpose.privacy-scrub-status": (
+        "Показать ход разовой очистки сохранённых событий от тем писем, кратких "
+        "содержаний и токенов ботов."
+    ),
+    "purpose.privacy-scrub": (
+        "Выполнить эту очистку сейчас, при остановленном Letterbot (Letterbot "
+        "выполняет её и при запуске; --verify только проверяет и ничего не меняет)."
     ),
     "purpose.start": "Запустить обработку почты напрямую (то, что запускает старт Letterbot).",
     "purpose.web": "Запустить только панель.",

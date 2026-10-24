@@ -96,6 +96,32 @@
         {% endif %}
       </article>
 
+      {% set p = results.privacy %}
+      <article class="commands-panel" id="privacy-scrub-status" data-testid="panel-privacy-scrub-status">
+        <h3>{{ ct('privacy.title') }}</h3>
+        {% if p.state == 'unavailable' %}
+        <p><span class="status-pill danger">{{ ct('check.unavailable', error=p.error) }}</span></p>
+        {% elif p.state == 'missing_db' %}
+        <p class="hint">{{ ct('privacy.missing_db') }}</p>
+        {% elif p.state == 'not_started' %}
+        <p><span class="status-pill warn">{{ ct('privacy.not_started', count=p.pending_total) }}</span></p>
+        {% else %}
+        {% if p.done %}
+        <p><span class="status-pill success">{{ ct('privacy.done') }}</span></p>
+        {% else %}
+        <p><span class="status-pill warn">{{ ct('privacy.in_progress', phase=p.state) }}</span></p>
+        {% endif %}
+        <p>{{ ct('privacy.changed', count=p.changed_total) }}</p>
+        {% if p.pending_total %}<p class="hint">{{ ct('privacy.pending', count=p.pending_total) }}</p>{% endif %}
+        {% if p.verify_ok is not none %}
+        <p class="hint">{% if p.verify_ok %}{{ ct('privacy.verify_ok', at=p.verify_at) }}{% else %}{{ ct('privacy.verify_failed', at=p.verify_at, detail=p.verify_detail) }}{% endif %}</p>
+        {% endif %}
+        {% if p.backup_kept %}<p class="hint">{{ ct('privacy.backup') }}</p>{% endif %}
+        {% if p.last_error %}<p class="hint mono">{{ ct('privacy.error', error=p.last_error) }}</p>{% endif %}
+        {% if p.old_backups %}<p><span class="status-pill warn">{{ ct('privacy.old_backups', count=p.old_backups) }}</span></p>{% endif %}
+        {% endif %}
+      </article>
+
       {% set ver = results.version %}
       <article class="commands-panel" id="version" data-testid="panel-version">
         <h3>{{ ct('version.title') }}</h3>
