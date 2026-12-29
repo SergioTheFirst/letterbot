@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from configparser import SectionProxy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -427,6 +428,21 @@ def _is_bootstrap_example_account(section_name: str) -> bool:
     return section_name.strip().lower() == BOOTSTRAP_EXAMPLE_ACCOUNT_ID
 
 
+def imap_connection_issues(section: SectionProxy) -> list[str]:
+    """Omitted fields default to IMAPS. Reject explicitly invalid settings."""
+    messages: list[str] = []
+    try:
+        if not 1 <= section.getint("port", fallback=993) <= 65535:
+            messages.append("[{section}] port must be between 1 and 65535")
+    except ValueError:
+        messages.append("[{section}] port must be an integer")
+    try:
+        section.getboolean("use_ssl", fallback=True)
+    except ValueError:
+        messages.append("[{section}] use_ssl must be true/false")
+    return messages
+
+
 def config_ready_findings(
     base_dir: Path = CONFIG_DIR,
 ) -> tuple[list[ConfigFinding], list[ConfigFinding]]:
@@ -473,7 +489,7 @@ def config_ready_findings(
         section = parser[section_name]
         missing = [
             key
-            for key in ("login", "password", "host", "port", "use_ssl")
+            for key in ("login", "password", "host")
             if _is_placeholder(section.get(key, ""))
         ]
         if missing:
@@ -485,21 +501,9 @@ def config_ready_findings(
             )
             continue
 
-        try:
-            port = section.getint("port")
-            if not (1 <= port <= 65535):
-                critical.append(
-                    ConfigFinding("[{section}] port must be between 1 and 65535", section_name)
-                )
-                continue
-        except ValueError:
-            critical.append(ConfigFinding("[{section}] port must be an integer", section_name))
-            continue
-
-        try:
-            section.getboolean("use_ssl")
-        except ValueError:
-            critical.append(ConfigFinding("[{section}] use_ssl must be true/false", section_name))
+        errors = imap_connection_issues(section)
+        if errors:
+            critical.extend(ConfigFinding(message, section_name) for message in errors)
             continue
 
         has_valid_imap_account = True
@@ -639,23 +643,7 @@ def validate_config_findings(base_dir: Path = CONFIG_DIR) -> list[ConfigFinding]
         if not password:
             messages.append("[{section}] password is required")
 
-        if "port" not in section:
-            messages.append("[{section}] port is required")
-        else:
-            try:
-                port = section.getint("port")
-                if not (1 <= port <= 65535):
-                    messages.append("[{section}] port must be between 1 and 65535")
-            except ValueError:
-                messages.append("[{section}] port must be an integer")
-
-        if "use_ssl" not in section:
-            messages.append("[{section}] use_ssl is required (true/false)")
-        else:
-            try:
-                section.getboolean("use_ssl")
-            except ValueError:
-                messages.append("[{section}] use_ssl must be true/false")
+        messages.extend(imap_connection_issues(section))
 
         telegram_chat_id = section.get("telegram_chat_id", "").strip()
         if not destination and not telegram_chat_id and _is_placeholder(default_chat_id):

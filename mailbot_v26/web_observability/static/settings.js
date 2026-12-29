@@ -273,6 +273,36 @@
     });
   }
 
+  function afterSettingsSaved() {
+    if (!state.temporary_setup) {
+      window.location.reload();
+      return;
+    }
+    hidePanels();
+    say(editorMessage, t("editor.setup_starting"));
+    root.inert = true;
+    var attempts = 0;
+    function later() {
+      if (++attempts > 90) {
+        root.inert = false;
+        say(editorMessage, t("editor.setup_timeout"), "error");
+        return;
+      }
+      window.setTimeout(check, 1000);
+    }
+    function check() {
+      api("GET", "/api/settings/accounts").then(function (reply) {
+        var next = reply.data;
+        if (reply.status === 200 && next.ok && (!next.temporary_setup || !next.setup_ready)) {
+          window.location.reload();
+        } else {
+          later();
+        }
+      }, later);
+    }
+    check();
+  }
+
   function handleSave(result, form, messageNode) {
     var data = result.data || {};
     if (result.status === 200 && data.ok && data.unchanged) {
@@ -281,7 +311,7 @@
     }
     if (result.status === 200 && data.ok) {
       rememberFlash(form === maxForm ? t("editor.max_saved", { time: data.saved_at }) : savedText(data));
-      window.location.reload();
+      afterSettingsSaved();
       return;
     }
     if (result.status === 409) {
@@ -622,6 +652,13 @@
   var maxConnect = maxForm.querySelector('[data-action="max-connect"]');
   var maxSave = maxForm.querySelector('[data-action="max-save"]');
 
+  var maxTest = "untested";
+
+  function resetMaxTest() {
+    maxTest = "untested";
+    maxSave.textContent = t(state.max.enabled ? "editor.save" : "editor.max_enable");
+  }
+
   function showPair(url) {
     if (url) {
       maxLink.href = url;
@@ -648,7 +685,7 @@
     maxForm.elements.target_id.value = saved.target_id || "";
     maxManual.open = false;
     syncMaxTarget();
-    maxSave.textContent = t(saved.enabled ? "editor.save" : "editor.max_enable");
+    resetMaxTest();
     show(maxForm.querySelector('[data-action="max-disable"]'), saved.enabled);
     showIssues(maxForm, []);
     say(maxMessage, "");
@@ -658,6 +695,7 @@
   }
 
   maxForm.addEventListener("input", function (event) {
+    resetMaxTest();
     if (event.target.name === "bot_token") {
       maxForm.elements.target_id.value = "";
     }
@@ -667,7 +705,31 @@
     showIssues(maxForm, []);
   });
 
-  function maxRequest(button, action) {
+  function returnToTelegram(button) {
+    var telegram = state.telegram;
+    var missing = (state.accounts || []).filter(function (row) {
+      return row.editable && !row.template && !row.chat_id &&
+        (row.chat_source === "mailbox" || telegram.chat_status !== "set");
+    });
+    if (!telegram.token_set || telegram.chat_status === "invalid" ||
+        (missing.length && telegram.chat_status !== "set")) {
+      openTelegram();
+      say(telegramForm.querySelector("[data-form-message]"), t("editor.max_tg_setup"), "error");
+      return;
+    }
+    var changes = [];
+    for (var i = 0; i < missing.length; i++) {
+      var id = missing[i].id;
+      var chat = window.prompt(t("editor.max_tg_repair", { id: id, chat: telegram.chat_id }), "");
+      if (chat === null) { return; }
+      changes.push({ op: "update", id: id, fields: { telegram_chat_id: chat.trim() } });
+    }
+    if (window.confirm(t("editor.max_confirm"))) {
+      maxRequest(button, "disable", changes);
+    }
+  }
+
+  function maxRequest(button, action, changes) {
     var lock = maxForm.querySelector("fieldset");
     if (lock.disabled) {
       return;
@@ -689,9 +751,21 @@
         body.target_id = maxForm.elements.target_id.value.trim();
       }
     }
+    if (action === "save") {
+      if (maxTest === "failed") {
+        say(maxMessage, t("editor.max_retry"), "error");
+        return;
+      }
+      if (maxTest !== "sent" && !window.confirm(t("editor.max_untested"))) {
+        return;
+      }
+    } else if (action !== "disable") {
+      resetMaxTest();
+      maxTest = "failed";
+    }
     if (saving) {
       body.enabled = action === "save";
-      body = { etag: state.etag, changes: [], max: body };
+      body = { etag: state.etag, changes: changes || [], max: body };
     } else {
       body.action = action;
     }
@@ -727,6 +801,7 @@
         say(maxMessage, "");
         maxLink.focus();
       } else if (action === "lookup") {
+        resetMaxTest();
         maxForm.elements.target_type.value = "user_id";
         maxForm.elements.target_id.value = data.target_id;
         showPair("");
@@ -734,7 +809,10 @@
         say(maxMessage, t("editor.max_found"), "ok");
         maxForm.querySelector('[data-action="max-send"]').focus();
       } else {
+        maxTest = "sent";
+        maxSave.textContent = t("editor.max_received");
         say(maxMessage, t("editor.max_sent"), "ok");
+        maxSave.focus();
       }
     }, function () {
       done();
@@ -769,8 +847,8 @@
       openMax();
     } else if (action === "max-connect" || action === "max-lookup" || action === "max-send") {
       maxRequest(target, action.slice(4));
-    } else if (action === "max-disable" && window.confirm(t("editor.max_confirm"))) {
-      maxRequest(target, "disable");
+    } else if (action === "max-disable") {
+      returnToTelegram(target);
     } else if (action === "history") {
       hidePanels();
       renderHistory();
@@ -800,7 +878,7 @@
           function (result) {
             if (result.status === 200 && result.data.ok) {
               rememberFlash(t("editor.restored", { name: name, time: result.data.saved_at }));
-              window.location.reload();
+              afterSettingsSaved();
             } else {
               handleSave(result, null, editorMessage);
             }
@@ -934,6 +1012,49 @@
 
   /* ---------- load */
 
+  function refreshRoute() {
+    var node = root.querySelector("[data-route-status]");
+    if (!node || !state || state.temporary_setup || !state.accounts.length) {
+      return;
+    }
+    function again(delay) {
+      window.setTimeout(refreshRoute, delay);
+    }
+    function unavailable() {
+      say(node, t("editor.route_unknown"), "error");
+      show(node, true);
+      again(30000);
+    }
+    if (document.hidden) {
+      again(10000);
+      return;
+    }
+    api("GET", "/api/settings/applied").then(function (result) {
+      var data = result.data;
+      if (result.status !== 200 || !data.ok) {
+        unavailable();
+        return;
+      }
+      if (data.etag !== state.etag) {
+        say(node, t("editor.conflict"), "error");
+      } else if (data.applied === true) {
+        var time = new Date(data.applied_at).toLocaleTimeString();
+        say(node, t("editor.route_applied", {channel: data.channel, time: time}), "ok");
+      } else if (data.status === "restart_required") {
+        say(node, t("editor.route_restart"), "error");
+      } else if (data.status === "invalid") {
+        say(node, t("editor.route_invalid"), "error");
+      } else if (data.status === "pending") {
+        say(node, t("editor.route_pending"), "");
+      } else {
+        unavailable();
+        return;
+      }
+      show(node, true);
+      again(data.status === "pending" ? 5000 : 30000);
+    }, unavailable);
+  }
+
   function render() {
     show(root.querySelector("[data-editor-loading]"), false);
     var toolbar = root.querySelector("[data-editor-toolbar]");
@@ -960,6 +1081,7 @@
       }
       state = result.data;
       render();
+      refreshRoute();
       if (flashMessage) {
         say(editorMessage, flashMessage, "ok");
       }

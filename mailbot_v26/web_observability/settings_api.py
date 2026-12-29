@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from mailbot_v26.config.route_status import read_route_status
 from mailbot_v26.config.ini_editor import (
     AddSection,
     Edit,
@@ -459,7 +460,12 @@ def _editor_state(app: Any, config_dir: Path, locale: str) -> dict[str, object]:
         "web": _web_state(app, config_dir),
         "presets": PROVIDER_PRESETS,
         "setup": _setup_state(config_dir),
+        "temporary_setup": os.environ.get("LETTERBOT_SETUP_WEB") == "1",
     }
+    if state["temporary_setup"]:
+        from mailbot_v26.tools.dashboard_setup import _ready
+
+        state["setup_ready"] = _ready(config_dir)
     if raw is None:
         state["file"] = "missing"
         return state
@@ -1342,10 +1348,7 @@ def register_settings_routes(app: Any, *, config_dir: Path | None) -> None:
             return denial
         folder = _config_dir(app)
         etag = read_versioned(folder / "accounts.ini")[1] if folder is not None else "missing"
-        # S3 adds whether the worker applied this version and when. It compares
-        # versions here on the server: no hash of the file (it holds secrets)
-        # goes to the page.
-        return _json({"ok": True, "etag": etag, "applied": None, "applied_at": None})
+        return _json({"ok": True, "etag": etag, **read_route_status(folder)})
 
     @app.route("/api/settings/accounts/test-imap", methods=["POST"])
     def api_settings_test_imap():

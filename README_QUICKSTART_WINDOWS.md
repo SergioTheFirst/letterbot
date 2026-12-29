@@ -7,7 +7,7 @@
 3. On first launch, LetterBot.ru bootstraps config files in the repository root:
    - `settings.ini`
    - `accounts.ini`
-4. The local Settings page opens automatically. Choose MAX or Telegram. To use MAX, paste a bot token, follow the bot link, find your user ID and check a test message before enabling delivery for all mailboxes.
+4. The local Settings page opens automatically. Choose MAX or Telegram. To use MAX, paste a bot token, follow the bot link, find your user ID and check a test message before enabling delivery for all mailboxes. Wait for the dashboard to confirm the active channel. Restart Letterbot if it reports a mailbox change.
 5. Add your IMAP mailbox. Saving a ready configuration starts the worker.
 6. Web UI is available at `http://127.0.0.1:8787/` when enabled.
 

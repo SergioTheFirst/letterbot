@@ -1023,8 +1023,9 @@ def _report_delivery_unknown(
         chat_id=telegram_chat_id,
         error_class=error_class,
     )
+    channel = "MAX" if delivery_result.mode == "max" else "Telegram"
     change = system_health.update_component(
-        "Telegram", False, reason=DELIVERY_UNKNOWN
+        channel, False, reason=DELIVERY_UNKNOWN
     )
     _notify_system_mode_change(
         change=change,
@@ -1037,6 +1038,7 @@ def _report_delivery_unknown(
         email_id=email_id,
         payload={
             "error": DELIVERY_UNKNOWN,
+            "channel": channel,
             "delivery_state": "unknown",
             "error_class": error_class,
         },
@@ -1050,6 +1052,7 @@ def _report_delivery_unknown(
         payload={
             "delivered": False,
             "error": DELIVERY_UNKNOWN,
+            "channel": channel,
             "delivery_state": "unknown",
             "error_class": error_class,
             "occurred_at_utc": delivery_ts,
@@ -7013,7 +7016,7 @@ def _notify_system_mode_change(
     chat_id: str,
     account_email: str,
 ) -> None:
-    if change is None:
+    if change is None or str(chat_id).startswith("max:"):
         return
     try:
         sent = send_system_notice(
@@ -9610,6 +9613,7 @@ def process_message(
             force_minimal_then_edit=progressive_mode_enabled,
         )
         delivery_result = sla_outcome.result
+        channel = "MAX" if max_delivery is not None else "Telegram"
         delivery_mode_for_span = sla_outcome.delivery_mode
         elapsed_to_first_send_seconds = sla_outcome.elapsed_to_first_send_seconds
         edit_applied = sla_outcome.edit_applied
@@ -9650,9 +9654,9 @@ def process_message(
                     error=delivery_result.error or "unknown error",
                 )
                 change = system_health.update_component(
-                    "Telegram",
+                    channel,
                     False,
-                    reason=delivery_result.error or "Telegram send failed",
+                    reason=delivery_result.error or f"{channel} send failed",
                 )
                 _notify_system_mode_change(
                     change=change,
@@ -9666,7 +9670,7 @@ def process_message(
                 )
             else:
                 telegram_delivered = True
-                change = system_health.update_component("Telegram", True)
+                change = system_health.update_component(channel, True)
                 _notify_system_mode_change(
                     change=change,
                     chat_id=telegram_chat_id,
@@ -9687,9 +9691,9 @@ def process_message(
                 )
         except Exception as exc:
             change = system_health.update_component(
-                "Telegram",
+                channel,
                 False,
-                reason=str(exc) or "Telegram send failed",
+                reason=str(exc) or f"{channel} send failed",
             )
             _notify_system_mode_change(
                 change=change,
@@ -9700,7 +9704,7 @@ def process_message(
                 type="telegram_delivery_failed",
                 timestamp=received_at,
                 email_id=message_id,
-                payload={"error": str(exc)},
+                payload={"error": str(exc), "channel": channel},
             )
             _emit_contract_event(
                 EventType.TELEGRAM_FAILED,
@@ -9712,7 +9716,8 @@ def process_message(
                     "error": str(exc),
                     "delivered": False,
                     "occurred_at_utc": delivery_ts,
-                    "mode": "html",
+                    "mode": "max" if max_delivery is not None else "html",
+                    "channel": channel,
                     "retry_count": 0,
                 },
             )
@@ -9733,6 +9738,7 @@ def process_message(
                 timestamp=received_at,
                 email_id=message_id,
                 payload={
+                    "channel": channel,
                     "render_mode": render_mode.name,
                     "delivery_mode": delivery_mode_for_span,
                     "edit_applied": edit_applied,
@@ -9753,6 +9759,7 @@ def process_message(
                     "mail_type": mail_type or "",
                     "from_email": from_email,
                     "delivered": True,
+                    "channel": channel,
                     "occurred_at_utc": delivery_ts,
                     "mode": delivery_result.mode if delivery_result else "html",
                     "retry_count": (

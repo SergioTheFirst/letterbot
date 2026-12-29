@@ -264,3 +264,22 @@ def test_unreadable_delivery_evidence_is_logged_and_shown(
         record.getMessage() == "web_health_delivery_unknown_unavailable"
         for record in caplog.records
     )
+
+
+def test_max_failure_is_scoped_to_max_and_not_reported_as_telegram(tmp_path):
+    db = _build_db(tmp_path)
+    ts = _now_ts() - 10
+    _seed_email(db, email_id=UNKNOWN_EMAIL_ID)
+    _emit(db, event_type=EventType.TELEGRAM_FAILED, email_id=UNKNOWN_EMAIL_ID,
+          ts_utc=ts, payload={**_unknown_payload(ts), "mode": "max", "channel": "MAX"})
+    with _app(db).test_client() as client:
+        login_with_csrf(client, "pw")
+        payload = _status_payload(client)
+        components = {row["name"]: row for row in payload["components"]}
+        assert components["MAX"]["delivery_unknown_24h"] == 1
+        assert components["MAX"]["status"] == "degraded"
+        assert "MAX" in components["MAX"]["detail"]
+        assert "Telegram" not in components["MAX"]["detail"]
+        assert "Telegram" not in components or components["Telegram"]["status"] != "degraded"
+        assert payload["telegram_delivery_unknown_24h"] == 0
+        assert payload["max_delivery_unknown_24h"] == 1

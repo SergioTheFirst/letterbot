@@ -487,10 +487,17 @@ class Storage:
         return result
 
     def mark_snooze_delivered(
-        self, *, snooze_id: int, delivered_at: str | None = None
+        self, *, snooze_id: int, delivered_at: str | None = None,
+        delivery_key: str | None = None, message_id: str | None = None,
     ) -> None:
         ts = delivered_at or self._now()
         with self.conn:
+            if delivery_key is not None and message_id is not None:
+                self.conn.execute(
+                    "UPDATE telegram_delivery_log SET telegram_message_id = ? "
+                    "WHERE delivery_key = ? AND kind = 'snooze'",
+                    (message_id, delivery_key),
+                )
             self.conn.execute(
                 """
                 UPDATE telegram_snooze
@@ -503,6 +510,16 @@ class Storage:
                 (ts, self._now(), snooze_id),
             )
 
+    def mark_snooze_unsent(self, *, snooze_id: int, unknown: bool) -> None:
+        status = "unknown" if unknown else "failed"
+        with self.conn:
+            self.conn.execute(
+                "UPDATE telegram_snooze SET status = ?, last_error = ?, "
+                "updated_at = ? WHERE id = ? AND status = 'pending'",
+                (status, f"delivery_{status}", self._now(), snooze_id),
+            )
+        logger.error("snooze_delivery_%s snooze_id=%s", status, snooze_id)
+
     def reschedule_snooze_retry(
         self,
         *,
@@ -510,18 +527,27 @@ class Storage:
         next_deliver_at_utc: str,
         attempts: int,
         error: str,
+        release_key: str | None = None,
     ) -> None:
+        # Release the reservation and schedule a definite rejection atomically.
         with self.conn:
+            if release_key is not None:
+                self.conn.execute(
+                    "DELETE FROM telegram_delivery_log WHERE delivery_key = ? AND kind = 'snooze'",
+                    (release_key,),
+                )
+            # Two reminders for one email can fail in the same poll.
+            while self.conn.execute(
+                "SELECT 1 FROM telegram_snooze WHERE id != ? AND deliver_at_utc = ? "
+                "AND email_id = (SELECT email_id FROM telegram_snooze WHERE id = ?)",
+                (snooze_id, next_deliver_at_utc, snooze_id),
+            ).fetchone():
+                next_deliver_at_utc = (
+                    datetime.fromisoformat(next_deliver_at_utc) + timedelta(microseconds=1)
+                ).isoformat()
             self.conn.execute(
-                """
-                UPDATE telegram_snooze
-                SET status = 'pending',
-                    deliver_at_utc = ?,
-                    attempts = ?,
-                    last_error = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
+                "UPDATE telegram_snooze SET deliver_at_utc = ?, attempts = ?, "
+                "last_error = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
                 (next_deliver_at_utc, attempts, error, self._now(), snooze_id),
             )
 

@@ -99,7 +99,9 @@ Open [Mail accounts](http://127.0.0.1:8787/accounts#settings-editor-title) and s
 2. Open the link the dashboard creates, start the bot in MAX and return to the dashboard to find your user ID. The link expires after ten minutes. Use a dedicated bot for pairing. If you use a webhook, enter the recipient ID manually.
 3. Send a test, check **where it arrived**, then enable MAX. For a group, grant the bot write access and choose the chat ID manually.
 
-**All mailboxes share this destination**, including summaries and mail alerts. The bot sends text only. Telegram buttons and commands stay in Telegram. Saved Telegram routes are retained for switching back. A running INI worker picks up a route change at the next polling cycle. On first launch the worker starts automatically once the channel and mailbox are configured.
+**All mailboxes share this destination**, including summaries and mail alerts. The bot sends text only. Telegram buttons and commands stay in Telegram. Saved Telegram routes are retained for switching back. The dashboard shows when the running INI worker applies the channel. A failed test leaves delivery unchanged. Correct the settings and retry. If you skip testing, switching requires a separate confirmation. On first launch the worker starts automatically once the channel and mailbox are configured.
+
+If you also change a mailbox, Letterbot pauses delivery until you restart it. When switching back to Telegram, you can replace an invalid mailbox chat ID or leave it blank to use the displayed default. Other valid chat IDs are preserved.
 
 ### Quick Start (Windows — no Python required)
 
@@ -328,7 +330,9 @@ DELIVER →  одно Telegram-сообщение  ←──  коррекции
 2. Откройте ссылку из дашборда, запустите бота в MAX и вернитесь в дашборд. Нажмите «Найти меня». Ссылка действует 10 минут. Для автоматического поиска нужен отдельный бот. Если у бота уже есть Webhook, введите ID вручную.
 3. Отправьте тест и проверьте, **в какой чат он пришёл**. Включите MAX. Для группы дайте боту право писать и укажите ID чата вручную.
 
-**В один чат пойдут уведомления всех ящиков**, включая сводки и предупреждения о работе почты. Участники группы увидят текст уведомлений. Кнопки и команды Telegram доступны только в Telegram. Прежние настройки Telegram сохраняются. При смене канала работающий обработчик применит его на следующем цикле проверки почты. При первом запуске обработчик стартует автоматически, когда настроены канал и ящик.
+**В один чат пойдут уведомления всех ящиков**, включая сводки и предупреждения о работе почты. Участники группы увидят текст уведомлений. Кнопки и команды Telegram доступны только в Telegram. Прежние настройки Telegram сохраняются. Дашборд покажет, когда Letterbot применит новый канал. Если тест не прошёл, прежний канал останется активным. Исправьте настройки и повторите тест. Если пропустить тест, потребуется отдельное подтверждение. При первом запуске Letterbot стартует автоматически, когда настроены канал и ящик.
+
+Если одновременно изменить параметры ящика, Letterbot приостановит доставку до перезапуска. При возврате в Telegram можно заменить неверный ID чата ящика или оставить поле пустым для показанного общего чата. Остальные настроенные чаты сохранятся.
 
 Если проверка сообщает об ошибке сертификата, проверьте доверенные сертификаты Windows по [инструкции MAX](https://dev.max.ru/docs-api). Проверка TLS остаётся включённой.
 

@@ -319,7 +319,12 @@ _EN: dict[str, str] = {
     "issue.max_target": "Link your account or enter a numeric MAX ID.",
     "issue.max_telegram": "Set up the Telegram bot and chats before switching back.",
     "editor.max": "MAX",
-    "editor.max_on": "MAX enabled",
+    "editor.max_on": "MAX settings",
+    "editor.route_applied": "Active delivery channel — {channel}. Applied at {time}.",
+    "editor.route_pending": "Saved. Waiting for Letterbot to confirm the change.",
+    "editor.route_invalid": "Delivery paused. Check the mailbox and recipient settings.",
+    "editor.route_restart": "Delivery paused. Mailboxes changed. Restart Letterbot to resume.",
+    "editor.route_unknown": "No confirmation from Letterbot yet. Check that the worker is running.",
     "editor.max_intro": (
         "All mailboxes will send notifications to one MAX chat. Telegram delivery will stop. "
         "Your Telegram settings will be kept."
@@ -346,10 +351,17 @@ _EN: dict[str, str] = {
     ),
     "editor.max_send": "Send test",
     "editor.max_sent": "Test sent. Check MAX before saving.",
+    "editor.max_tg_setup": "Save a Telegram bot token and default chat, then switch back from MAX.",
+    "editor.max_tg_repair": "Mailbox {id} has an invalid chat. Leave blank to use the default chat {chat} or enter another Telegram chat ID.",
+    "editor.max_retry": "The test failed. Check the settings and send another test before switching.",
+    "editor.max_untested": "This recipient has not been tested. Switch all mailboxes to MAX anyway?",
+    "editor.max_received": "I received the test. Use MAX",
+    "editor.setup_starting": "Settings saved. Waiting for Letterbot to start…",
+    "editor.setup_timeout": "Letterbot is taking longer to start. Check the launch window and refresh this page.",
     "editor.max_enable": "Enable MAX",
     "editor.max_disable": "Switch to Telegram",
     "editor.max_confirm": "Switch all mailboxes back to their Telegram chats?",
-    "editor.max_saved": "Saved at {time}. Letterbot will switch on its next mail check.",
+    "editor.max_saved": "Delivery settings saved at {time}.",
     "editor.max_auth": "MAX rejected the token. Copy it again from the bot settings.",
     "editor.max_network": "Could not reach MAX. Check the internet connection.",
     "editor.max_tls": (
@@ -879,7 +891,12 @@ _RU: dict[str, str] = {
     "issue.max_target": "Привяжите свой аккаунт или введите числовой ID в MAX.",
     "issue.max_telegram": "Перед переключением настройте бота и чаты Telegram.",
     "editor.max": "MAX",
-    "editor.max_on": "MAX включён",
+    "editor.max_on": "Настройки MAX",
+    "editor.route_applied": "Доставка через {channel}. Настройки применены в {time}.",
+    "editor.route_pending": "Сохранено. Ждём подтверждения от Letterbot.",
+    "editor.route_invalid": "Доставка приостановлена. Проверьте настройки ящиков и получателя.",
+    "editor.route_restart": "Доставка приостановлена. Изменились ящики. Перезапустите Letterbot.",
+    "editor.route_unknown": "Подтверждения пока нет. Проверьте, запущен ли Letterbot.",
     "editor.max_intro": (
         "Уведомления со всех ящиков пойдут в один чат MAX. Доставка в Telegram остановится. "
         "Настройки Telegram сохранятся."
@@ -903,11 +920,18 @@ _RU: dict[str, str] = {
     "editor.max_found": "Получатель найден. Отправьте тест и проверьте, в какой чат он пришёл.",
     "editor.max_send": "Отправить тест",
     "editor.max_sent": "Тест отправлен. Перед сохранением проверьте чат в MAX.",
+    "editor.max_tg_setup": "Сохраните токен бота и общий чат Telegram. Затем откройте MAX и переключите канал.",
+    "editor.max_tg_repair": "У ящика {id} неверный чат. Оставьте поле пустым для общего чата {chat} или введите другой ID чата Telegram.",
+    "editor.max_retry": "Тест не прошёл. Проверьте настройки и повторите тест перед переключением.",
+    "editor.max_untested": "Получатель не проверен. Всё равно переключить все ящики на MAX?",
+    "editor.max_received": "Тест получен. Включить MAX",
+    "editor.setup_starting": "Настройки сохранены. Ждём запуска Letterbot…",
+    "editor.setup_timeout": "Запуск затянулся. Проверьте окно запуска и обновите страницу.",
     "editor.max_enable": "Включить MAX",
     "editor.max_disable": "Вернуться в Telegram",
     "editor.max_confirm": "Переключить все ящики обратно на их чаты Telegram?",
     "editor.max_saved": (
-        "Сохранено в {time}. Letterbot переключит канал при следующей проверке почты."
+        "Настройки доставки сохранены в {time}."
     ),
     "editor.max_auth": "MAX отклонил токен. Скопируйте его ещё раз из настроек бота.",
     "editor.max_network": "Нет связи с MAX. Проверьте подключение к интернету.",

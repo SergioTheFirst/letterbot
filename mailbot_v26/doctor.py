@@ -40,7 +40,8 @@ from mailbot_v26.pipeline.telegram_payload import TelegramPayload
 from mailbot_v26.telegram_utils import telegram_safe
 from mailbot_v26.ui.i18n import DEFAULT_LOCALE, get_locale
 from mailbot_v26.version import __version__
-from mailbot_v26.max_config import MAX_SECTION, active_max
+from mailbot_v26.max_config import active_max
+from mailbot_v26.tools.config_bootstrap import SYSTEM_SECTIONS
 from mailbot_v26.worker import max_sender
 from mailbot_v26.worker.telegram_sender import (
     DeliveryResult,
@@ -497,10 +498,9 @@ def _validate_accounts_ini(
     has_critical = False
 
     destination = active_max(parser)
+    default_chat = parser.get("telegram", "chat_id", fallback="").strip()
     for section_name in parser.sections():
-        if section_name == MAX_SECTION or (
-            destination and section_name in {"telegram", "cloudflare", "gigachat", "llm"}
-        ):
+        if section_name.lower() in SYSTEM_SECTIONS:
             continue
         if not ACCOUNT_ID_PATTERN.fullmatch(section_name):
             issues.append(
@@ -512,37 +512,36 @@ def _validate_accounts_ini(
             has_critical = True
             continue
         section = parser[section_name]
-        raw_account_issues: list[str] = []
         display_account_issues: list[str] = []
         login = section.get("login", "").strip()
         password = section.get("password", "").strip()
         host = section.get("host", "").strip()
-        chat_id = section.get("telegram_chat_id", "").strip()
+        chat_id = section.get("telegram_chat_id", "").strip() or default_chat
 
         if not login:
-            raw_account_issues.append("нет login")
+            has_critical = True
             display_account_issues.append(
                 _ui_text(en="missing login", ru="нет login")
             )
         if not password:
-            raw_account_issues.append("нет password")
+            has_critical = True
             display_account_issues.append(
                 _ui_text(en="missing password", ru="нет password")
             )
         if not host:
-            raw_account_issues.append("нет host")
+            has_critical = True
             display_account_issues.append(_ui_text(en="missing host", ru="нет host"))
 
         try:
             port = section.getint("port", fallback=993)
             if not (1 <= port <= 65535):
-                raw_account_issues.append("порт вне диапазона")
+                has_critical = True
                 display_account_issues.append(
                     _ui_text(en="port out of range", ru="порт вне диапазона")
                 )
         except ValueError:
             port = None
-            raw_account_issues.append("некорректный port")
+            has_critical = True
             display_account_issues.append(
                 _ui_text(en="invalid port", ru="некорректный port")
             )
@@ -551,31 +550,18 @@ def _validate_accounts_ini(
             use_ssl = section.getboolean("use_ssl", fallback=True)
         except ValueError:
             use_ssl = None
-            raw_account_issues.append("некорректный use_ssl")
+            has_critical = True
             display_account_issues.append(
                 _ui_text(en="invalid use_ssl", ru="некорректный use_ssl")
             )
 
         if not chat_id and not destination:
-            raw_account_issues.append("нет telegram_chat_id")
             display_account_issues.append(
                 _ui_text(
                     en="missing telegram_chat_id",
                     ru="нет telegram_chat_id",
                 )
             )
-
-        if any(
-            issue in raw_account_issues
-            for issue in (
-                "missing login",
-                "missing password",
-                "missing host",
-                "invalid port",
-                "invalid use_ssl",
-            )
-        ):
-            has_critical = True
 
         if display_account_issues:
             issues.append(f"{section_name}: {', '.join(display_account_issues)}")

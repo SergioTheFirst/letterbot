@@ -377,9 +377,9 @@ def _port(
     try:
         port = int(value)
     except ValueError:
-        return None, ConfigIssue("bad_port", section, "port")
+        return None, ConfigIssue("bad_port", section, "port", blocking=True)
     if not 1 <= port <= 65535:
-        return port, ConfigIssue("bad_port", section, "port")
+        return port, ConfigIssue("bad_port", section, "port", blocking=True)
     return port, None
 
 
@@ -394,7 +394,7 @@ def _use_ssl(
     states = configparser.ConfigParser.BOOLEAN_STATES
     if value.lower() in states:
         return states[value.lower()], None
-    return None, ConfigIssue("bad_ssl", section, "use_ssl")
+    return None, ConfigIssue("bad_ssl", section, "use_ssl", blocking=True)
 
 
 def _host_looks_valid(host: str) -> bool:

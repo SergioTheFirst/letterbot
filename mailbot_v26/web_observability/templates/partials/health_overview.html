@@ -1,3 +1,12 @@
+{% if unconfirmed_reminders %}
+<div class="card health-section" data-testid="reminder-delivery-unknown" role="status">
+  {% if (ui_locale|default('en'))[:2] == 'ru' %}
+  Напоминаний без подтверждения доставки — {{ unconfirmed_reminders }}. Проверьте чат. Автоматического повтора не будет.
+  {% else %}
+  Unconfirmed reminders — {{ unconfirmed_reminders }}. Check your chat. No automatic resend.
+  {% endif %}
+</div>
+{% endif %}
 {% if cooldown_active %}
 <div class="card health-section" data-testid="health-cooldown-block">
   <div class="section-title">

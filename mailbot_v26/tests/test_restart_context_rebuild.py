@@ -701,3 +701,25 @@ def test_failed_dead_letter_write_keeps_the_email_queued_and_retries_it(
     assert (status, error_last) == ("ERROR", "context_unavailable:gone")
     assert len(_context_dead_letters(events)) == 2
     assert start_module._CONTEXT_DEAD_LETTERS == {_ACCOUNT.login: 2}
+
+
+def test_missing_epoch_defers_no_id_context_until_identity_confirmed(
+    tmp_path, monkeypatch, telegram, events, server
+):
+    config, storage, legacy_processor, flags = _setup(tmp_path, monkeypatch, premium=False)
+    server.set_messages({7: server_item(raw_email(None, subject=SUBJECT))})
+    email_id = _ingest(storage, config, server, tmp_path)
+    with storage.conn:
+        storage.conn.execute("UPDATE emails SET message_id = NULL WHERE id = ?", (email_id,))
+    restarted = _crash_at(storage, email_id, "PARSE")
+    server.uidvalidity = None
+    start_module._process_queue(restarted, config, legacy_processor, flags)
+    assert telegram.calls == 0
+    assert _deferred_seconds(restarted) == pytest.approx(60, abs=10)
+    assert _context_dead_letters(events) == []
+    server.uidvalidity = 100
+    with restarted.conn:
+        restarted.conn.execute("UPDATE queue SET not_before = NULL")
+    start_module._process_queue(restarted, config, legacy_processor, flags)
+    assert len(telegram.email_messages()) == 1
+    assert _queue_rows(restarted) == []
