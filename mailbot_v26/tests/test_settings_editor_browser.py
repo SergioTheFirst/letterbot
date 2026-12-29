@@ -62,7 +62,10 @@ _PROBE = r"""
     await click('max-send');
     check(button('max-save').hidden && !writes.length, 'save offered after failure');
     await click('max-send');
-    check(document.activeElement === button('max-save'), 'confirmation missing');
+    const confirmation = button('max-save');
+    check(confirmation.getClientRects().length && !confirmation.disabled, 'confirmation hidden');
+    check(document.activeElement === confirmation, 'confirmation not focused');
+    layout();
     await click('max-save');
     check(writes.length === 1 && writes[0].max.target_id === state.max.target_id, 'wrong destination');
     const input = q('#sm-id');
@@ -82,6 +85,16 @@ _PROBE = r"""
     frameElement.setAttribute('data-verdict', innerWidth + '-ok');
   } catch (error) {
     frameElement.setAttribute('data-verdict', innerWidth + '-' + error.message);
+  } finally {
+    // The two documents must never compete for keyboard focus. Start the
+    // desktop check only after the phone has finished all its interactions.
+    if (frameElement.width === '360') {
+      const wide = parent.document.createElement('iframe');
+      wide.width = '1100';
+      wide.height = '1600';
+      wide.srcdoc = frameElement.srcdoc;
+      frameElement.after(wide);
+    }
   }
 })();
 """
@@ -126,10 +139,8 @@ def test_settings_in_chromium(tmp_path):
     )
     path = tmp_path / "viewport.html"
     path.write_text(
-        '<!doctype html><meta charset="utf-8">' + "".join(
-            f'<iframe width="{width}" height="1600" srcdoc="{html.escape(frame)}"></iframe>'
-            for width in (360, 1100)
-        ),
+        '<!doctype html><meta charset="utf-8">'
+        f'<iframe width="360" height="1600" srcdoc="{html.escape(frame)}"></iframe>',
         encoding="utf-8",
     )
     result = subprocess.run(
