@@ -97,7 +97,8 @@ class StartupHealthChecker:
         system_health.reset()
         components = {item["component"]: item for item in results}
         db_status = components.get("DB", {}).get("status")
-        telegram_status = (components.get("MAX") or components.get("Telegram", {})).get("status")
+        channel = "MAX" if "MAX" in components else "Telegram"
+        delivery_status = components.get(channel, {}).get("status")
         llm_statuses = [
             item.get("status")
             for name, item in components.items()
@@ -105,10 +106,8 @@ class StartupHealthChecker:
         ]
         if db_status:
             system_health.update_component("CRM", db_status == HealthStatus.OK)
-        if telegram_status:
-            system_health.update_component(
-                "Telegram", telegram_status == HealthStatus.OK
-            )
+        if delivery_status:
+            system_health.update_component(channel, delivery_status == HealthStatus.OK)
         _update_llm_health(llm_statuses)
         return system_health.mode
 

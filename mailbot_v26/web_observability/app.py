@@ -57,6 +57,7 @@ except ModuleNotFoundError:
     g = None  # the stub sends no CSP header, so no nonce is needed
     USING_FLASK_STUB = True
 
+from mailbot_v26.config.route_status import read_route_status
 from mailbot_v26.config_loader import (
     CONFIG_DIR,
     _PROJECT_SUPPORT_URL,
@@ -6451,9 +6452,9 @@ def create_app(
         }
 
     def _telegram_delivery_unknown_count(
-        account_emails: list[str], *, since_ts: float
+        account_emails: list[str], *, since_ts: float, channel: str = "Telegram"
     ) -> int | None:
-        """Emails whose Telegram message may or may not have arrived (WP1a).
+        """Emails whose message may or may not have arrived (WP1a).
 
         Same evidence as NotificationSLAResult.unknown_24h: TELEGRAM_FAILED
         events with delivery_state "unknown", minus emails delivered after all.
@@ -6466,12 +6467,17 @@ def create_app(
             "AND failed.email_id IS NOT NULL "
             f"AND CASE WHEN json_valid({payload_expr}) "
             f"THEN json_extract({payload_expr}, '$.delivery_state') END = 'unknown' "
+            f"AND CASE WHEN json_valid({payload_expr}) THEN CASE "
+            f"WHEN json_extract({payload_expr}, '$.channel') = 'MAX' "
+            f"OR json_extract({payload_expr}, '$.mode') = 'max' THEN 'MAX' "
+            "ELSE 'Telegram' END END = ? "
             "AND NOT EXISTS (SELECT 1 FROM events_v1 AS delivered "
             "WHERE delivered.event_type = ? AND delivered.email_id = failed.email_id)"
         )
         params: list[object] = [
             EventType.TELEGRAM_FAILED.value,
             float(since_ts),
+            channel,
             EventType.TELEGRAM_DELIVERED.value,
         ]
         if account_emails:
@@ -6488,6 +6494,56 @@ def create_app(
             )
             return None
         return int(row[0] or 0) if row else 0
+
+    def _delivery_activity(account_emails: list[str], since: float) -> dict[str, dict[str, float]]:
+        # The event names predate MAX. Use the recorded channel, never today's
+        # config, to assign a historical success or failure to its transport.
+        filters = ""
+        params: list[object] = [
+            EventType.TELEGRAM_DELIVERED.value, EventType.TELEGRAM_FAILED.value, since
+        ]
+        if account_emails:
+            filters = " AND account_id IN (" + ",".join("?" for _ in account_emails) + ")"
+            params.extend(account_emails)
+        query = """
+            WITH deliveries AS (
+                SELECT event_type, ts_utc, COALESCE(NULLIF(payload_json, ''), payload) AS data
+                FROM events_v1 WHERE event_type IN (?, ?) AND ts_utc >= ?
+        """ + filters + """
+            )
+            SELECT CASE WHEN json_valid(data) THEN COALESCE(
+                json_extract(data, '$.channel'),
+                CASE WHEN json_extract(data, '$.mode') = 'max' THEN 'MAX' END
+            ) END AS channel, event_type, MAX(ts_utc)
+            FROM deliveries GROUP BY 1, 2
+        """
+        result: dict[str, dict[str, float]] = {}
+        try:
+            with _open_readonly_connection(app.config["DB_PATH"]) as conn:
+                for channel, event, timestamp in conn.execute(query, params):
+                    if channel in ("Telegram", "MAX"):
+                        result.setdefault(channel, {})[event] = float(timestamp)
+        except sqlite3.Error as exc:
+            logger.warning("delivery_activity_unavailable", extra={"error": type(exc).__name__})
+        return result
+
+    def _unknown_reminders(account_emails: list[str]) -> int | None:
+        query = (
+            "SELECT COUNT(*) FROM telegram_snooze s JOIN emails e ON e.id = s.email_id "
+            "WHERE s.status = 'unknown'"
+        )
+        if account_emails:
+            query += " AND e.account_email IN (" + ",".join("?" for _ in account_emails) + ")"
+        try:
+            with _open_readonly_connection(app.config["DB_PATH"]) as conn:
+                if not conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='telegram_snooze'"
+                ).fetchone():
+                    return 0
+                return int(conn.execute(query, account_emails).fetchone()[0])
+        except sqlite3.Error as exc:
+            logger.warning("reminder_health_unavailable", extra={"error": type(exc).__name__})
+            return None
 
     def _health_status_payload(
         account_emails: list[str],
@@ -6632,6 +6688,11 @@ def create_app(
         telegram_delivery_unknown_24h = _telegram_delivery_unknown_count(
             account_emails, since_ts=now_ts - 86_400
         )
+        max_unknown = _telegram_delivery_unknown_count(
+            account_emails, since_ts=now_ts - 86_400, channel="MAX"
+        )
+        activity = _delivery_activity(account_emails, evidence_since_ts)
+        active_channel = read_route_status(app.config.get("SETTINGS_CONFIG_DIR")).get("channel")
         latest_imap_payload: dict[str, object] = {}
         if latest_imap_event and latest_imap_event.get("payload_json"):
             try:
@@ -6671,12 +6732,39 @@ def create_app(
             }
         )
 
+        # New evidence is channel-specific. Keep the old snapshot fallback
+        # when only legacy (untagged) history is available.
+        if activity or active_channel == "MAX":
+            for channel, count in (("Telegram", telegram_delivery_unknown_24h), ("MAX", max_unknown)):
+                if not (channel in activity or channel == active_channel or count):
+                    continue
+                data = activity.get(channel, {})
+                success = data.get(EventType.TELEGRAM_DELIVERED.value)
+                failure = data.get(EventType.TELEGRAM_FAILED.value)
+                status = "ok" if success else "unknown"
+                if failure and (not success or failure >= success):
+                    status = "degraded"
+                last_ok = _parse_datetime_value(success)
+                detail = _humanize_health_detail_localized(
+                    "Telegram", status=status, locale=str(app.config.get("UI_LOCALE") or DEFAULT_LOCALE)
+                ) if status != "ok" else None
+                components.append({
+                    "name": channel, "status": status, "status_class": _status_class_for_label(status),
+                    "last_ok": last_ok.isoformat() if last_ok else None,
+                    "last_ok_relative": _format_relative_time(success) if success else None,
+                    "detail": detail.replace("Telegram", channel) if detail else None,
+                    "delivery_unknown_24h": count, "truth_source": "events_v1",
+                    "canonical_evidence": bool(data), "stale": False, "snapshot_age_seconds": None,
+                })
+
         strip_entries = status_strip if isinstance(status_strip, Mapping) else {}
         for component_name, strip_key in (
             ("Telegram", "telegram"),
             ("DB", "db"),
             ("LLM", "llm"),
         ):
+            if component_name == "Telegram" and (activity or active_channel == "MAX"):
+                continue
             strip_status = (
                 strip_entries.get(strip_key)
                 if isinstance(strip_entries, Mapping)
@@ -6811,6 +6899,8 @@ def create_app(
         return {
             "components": components,
             "telegram_delivery_unknown_24h": telegram_delivery_unknown_24h,
+            "max_delivery_unknown_24h": max_unknown,
+            "unconfirmed_reminders": _unknown_reminders(account_emails),
             "cooldown_active": cooldown_active,
             "cooldown_resume_at": cooldown_resume_at,
             "cooldown_resume_relative": (
@@ -8032,6 +8122,7 @@ def create_app(
             health_trend=trend_rows,
             engineer_timeline=engineer_timeline_rows,
             component_matrix=health_status.get("components") or [],
+            unconfirmed_reminders=health_status.get("unconfirmed_reminders"),
             incidents=incidents,
             cooldown_active=bool(health_status.get("cooldown_active")),
             cooldown_resume_at=health_status.get("cooldown_resume_at"),
@@ -8079,6 +8170,7 @@ def create_app(
             app,
             "partials/health_overview.html",
             component_matrix=health_status.get("components") or [],
+            unconfirmed_reminders=health_status.get("unconfirmed_reminders"),
             incidents=incidents,
             cooldown_active=bool(health_status.get("cooldown_active")),
             cooldown_resume_at=health_status.get("cooldown_resume_at"),

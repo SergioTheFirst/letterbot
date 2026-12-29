@@ -9,19 +9,21 @@
   <div class="alert settings-http-warning" role="note">{{ st('accounts.http_warning') }}</div>
   {% endif %}
 
+  {% if editor_enabled %}
+  {% include "settings_editor.html" %}
+  {% endif %}
+
   {% if status is none %}
   <section class="card settings-section">
     <p>{{ st('accounts.unavailable') }}</p>
   </section>
   {% else %}
-  <p class="hint settings-intro">{{ st('accounts.read_only') }}</p>
+  {% if not editor_enabled %}<p class="hint settings-intro">{{ st('accounts.read_only') }}</p>{% endif %}
 
   <section class="card settings-summary">
     <span class="status-pill {{ status.summary.severity }}" data-testid="accounts-summary">{{ status.summary.text }}</span>
     <span class="hint">{{ st('accounts.updated', time=status.generated_clock) }}</span>
-    {% if editor_enabled %}
-    <a class="ghost" href="#settings-editor-title">{{ st('editor.title') }} · MAX / Telegram</a>
-    {% endif %}
+
     <a class="ghost settings-refresh" href="{{ url_for('accounts') }}">{{ st('accounts.refresh') }}</a>
     {% if status.file.path %}
     <div class="hint settings-file">{{ st('accounts.file_label') }}: <span class="mono">{{ status.file.path }}</span></div>
@@ -146,7 +148,7 @@
   {% endif %}
 
   {% if editor_enabled %}
-  {% include "settings_editor.html" %}
+  {% include "settings_advanced.html" %}
   {% endif %}
 
   <p class="settings-copy-status" role="status" aria-live="polite" data-copy-status></p>

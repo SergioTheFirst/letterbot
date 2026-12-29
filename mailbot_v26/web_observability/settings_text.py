@@ -319,7 +319,40 @@ _EN: dict[str, str] = {
     "issue.max_target": "Link your account or enter a numeric MAX ID.",
     "issue.max_telegram": "Set up the Telegram bot and chats before switching back.",
     "editor.max": "MAX",
-    "editor.max_on": "MAX enabled",
+    "editor.where": "Where should notifications go?",
+    "editor.mailboxes": "Mailboxes",
+    "editor.configure": "Set up",
+    "editor.selected": "Selected",
+    "editor.active": "In use",
+    "editor.max_scope": "All mailboxes in one chat",
+    "editor.telegram_scope": "A shared chat or a separate chat per mailbox",
+    "editor.step_bot": "Bot",
+    "editor.step_target": "Recipient",
+    "editor.step_test": "Test",
+    "editor.max_change": "Choose another recipient",
+    "editor.max_renew": "Get a new link",
+    "editor.max_preview": "All mailboxes → {kind} · {id}",
+    "editor.max_edit": "Edit recipient ID",
+    "editor.max_skip": "Skip test…",
+    "editor.max_confirm_skip": "Use this recipient without a test",
+    "editor.back": "Go back",
+    "editor.tg_scope_change": "Switching stops MAX notifications. Mailboxes with their own valid chats keep those destinations. The others use the default chat.",
+    "editor.tg_repair": "Choose a chat for {id}",
+    "editor.tg_custom": "Another chat",
+    "editor.tg_need_token": "Enter the Telegram bot token to switch channels.",
+    "editor.tg_need_id": "Enter the chat ID for {id}.",
+    "editor.tg_need_default": "Enter the default chat ID or choose another chat for the mailbox.",
+    "editor.tg_keep": "Save settings and keep MAX",
+    "editor.retry_start": "Check again",
+    "editor.first_channel": "Choose MAX or Telegram above, then add your first mailbox.",
+    "editor.first_mail": "Delivery is set up. Add a mailbox to start receiving notifications.",
+    "editor.mail_restart": "Restart Letterbot to apply mailbox changes.",
+    "editor.max_retry_send": "Retry test",
+    "editor.route_applied": "Active delivery channel — {channel}. Applied at {time}.",
+    "editor.route_pending": "Saved. Waiting for Letterbot to confirm the change.",
+    "editor.route_invalid": "Delivery paused. Check the mailbox and recipient settings.",
+    "editor.route_restart": "Delivery paused. Mailboxes changed. Restart Letterbot to resume.",
+    "editor.route_unknown": "No confirmation from Letterbot yet. Check that the worker is running.",
     "editor.max_intro": (
         "All mailboxes will send notifications to one MAX chat. Telegram delivery will stop. "
         "Your Telegram settings will be kept."
@@ -346,10 +379,13 @@ _EN: dict[str, str] = {
     ),
     "editor.max_send": "Send test",
     "editor.max_sent": "Test sent. Check MAX before saving.",
+    "editor.max_untested": "This recipient has not been tested. Switch all mailboxes to MAX anyway?",
+    "editor.max_received": "I received the test. Use MAX",
+    "editor.setup_starting": "Settings saved. Waiting for Letterbot to start…",
+    "editor.setup_timeout": "Letterbot is taking longer to start. Check the launch window and refresh this page.",
     "editor.max_enable": "Enable MAX",
     "editor.max_disable": "Switch to Telegram",
-    "editor.max_confirm": "Switch all mailboxes back to their Telegram chats?",
-    "editor.max_saved": "Saved at {time}. Letterbot will switch on its next mail check.",
+    "editor.max_saved": "Delivery settings saved at {time}.",
     "editor.max_auth": "MAX rejected the token. Copy it again from the bot settings.",
     "editor.max_network": "Could not reach MAX. Check the internet connection.",
     "editor.max_tls": (
@@ -372,7 +408,7 @@ _EN: dict[str, str] = {
         "Letterbot test message: notifications will arrive in this chat."
     ),
     # Settings editor (S2): page labels and settings.js messages
-    "editor.title": "Change settings",
+    "editor.title": "Delivery and mailboxes",
     "editor.add": "Add mailbox",
     "editor.telegram": "Telegram",
     "editor.history": "History",
@@ -427,9 +463,9 @@ _EN: dict[str, str] = {
     "editor.cancel": "Cancel",
     "editor.reload": "Reload",
     "editor.saved": (
-        "Saved {time}. Backup: {name}. Restart Letterbot to apply the changes."
+        "Saved at {time}. Backup created ({name})."
     ),
-    "editor.saved_first": "Saved {time}. Restart Letterbot to apply the changes.",
+    "editor.saved_first": "Saved at {time}.",
     "editor.conflict": "accounts.ini changed on disk. Reload.",
     "editor.no_changes": "Nothing to save: no field changed.",
     "editor.rejected": "Not saved: fix the marked fields.",
@@ -451,7 +487,7 @@ _EN: dict[str, str] = {
     "editor.restore_confirm": (
         "Restore {name}? The current accounts.ini is backed up first."
     ),
-    "editor.restored": "Restored {name} at {time}. Restart Letterbot to apply.",
+    "editor.restored": "Restored {name} at {time}.",
     "editor.issues_title": "Check these:",
     "editor.request_failed": "The request failed. Reload the page.",
     "editor.test_warning": "The check failed, but you can still save.",
@@ -879,13 +915,46 @@ _RU: dict[str, str] = {
     "issue.max_target": "Привяжите свой аккаунт или введите числовой ID в MAX.",
     "issue.max_telegram": "Перед переключением настройте бота и чаты Telegram.",
     "editor.max": "MAX",
-    "editor.max_on": "MAX включён",
+    "editor.where": "Куда присылать уведомления?",
+    "editor.mailboxes": "Почтовые ящики",
+    "editor.configure": "Настроить",
+    "editor.selected": "Выбран",
+    "editor.active": "В работе",
+    "editor.max_scope": "Все ящики в одном чате",
+    "editor.telegram_scope": "Общий чат или отдельный для каждого ящика",
+    "editor.step_bot": "Бот",
+    "editor.step_target": "Получатель",
+    "editor.step_test": "Проверка",
+    "editor.max_change": "Выбрать другого получателя",
+    "editor.max_renew": "Обновить ссылку",
+    "editor.max_preview": "Все ящики → {kind} · {id}",
+    "editor.max_edit": "Изменить ID получателя",
+    "editor.max_skip": "Без проверки…",
+    "editor.max_confirm_skip": "Включить MAX без проверки",
+    "editor.back": "Назад",
+    "editor.tg_scope_change": "После переключения уведомления в MAX прекратятся. Ящики со своими действующими чатами сохранят их. Остальные будут использовать общий чат.",
+    "editor.tg_repair": "Выберите чат для ящика {id}",
+    "editor.tg_custom": "Другой чат",
+    "editor.tg_need_token": "Для переключения укажите токен бота Telegram.",
+    "editor.tg_need_id": "Укажите ID чата для ящика {id}.",
+    "editor.tg_need_default": "Укажите ID общего чата или выберите для ящика другой чат.",
+    "editor.tg_keep": "Сохранить настройки и оставить MAX",
+    "editor.retry_start": "Проверить снова",
+    "editor.first_channel": "Выберите MAX или Telegram выше, затем добавьте первый ящик.",
+    "editor.first_mail": "Канал настроен. Добавьте ящик, чтобы получать уведомления.",
+    "editor.mail_restart": "После изменения ящиков перезапустите Letterbot.",
+    "editor.max_retry_send": "Повторить тест",
+    "editor.route_applied": "Доставка через {channel}. Настройки применены в {time}.",
+    "editor.route_pending": "Сохранено. Ждём подтверждения от Letterbot.",
+    "editor.route_invalid": "Доставка приостановлена. Проверьте настройки ящиков и получателя.",
+    "editor.route_restart": "Доставка приостановлена. Изменились ящики. Перезапустите Letterbot.",
+    "editor.route_unknown": "Подтверждения пока нет. Проверьте, запущен ли Letterbot.",
     "editor.max_intro": (
         "Уведомления со всех ящиков пойдут в один чат MAX. Доставка в Telegram остановится. "
         "Настройки Telegram сохранятся."
     ),
     "editor.max_token_link": "Получить токен в MAX для бизнеса",
-    "editor.max_token_hint": "Выберите «Чат-боты» и откройте настройки своего бота.",
+    "editor.max_token_hint": "Откройте «Чат-боты», выберите бота и скопируйте токен из настроек.",
     "editor.max_connect": "Получить личную ссылку",
     "editor.max_link": "Открыть бота в MAX",
     "editor.max_hint": (
@@ -903,11 +972,14 @@ _RU: dict[str, str] = {
     "editor.max_found": "Получатель найден. Отправьте тест и проверьте, в какой чат он пришёл.",
     "editor.max_send": "Отправить тест",
     "editor.max_sent": "Тест отправлен. Перед сохранением проверьте чат в MAX.",
+    "editor.max_untested": "Получатель не проверен. Всё равно переключить все ящики на MAX?",
+    "editor.max_received": "Тест получен. Включить MAX",
+    "editor.setup_starting": "Настройки сохранены. Ждём запуска Letterbot…",
+    "editor.setup_timeout": "Запуск затянулся. Проверьте окно запуска и обновите страницу.",
     "editor.max_enable": "Включить MAX",
-    "editor.max_disable": "Вернуться в Telegram",
-    "editor.max_confirm": "Переключить все ящики обратно на их чаты Telegram?",
+    "editor.max_disable": "Переключить на Telegram",
     "editor.max_saved": (
-        "Сохранено в {time}. Letterbot переключит канал при следующей проверке почты."
+        "Настройки доставки сохранены в {time}."
     ),
     "editor.max_auth": "MAX отклонил токен. Скопируйте его ещё раз из настроек бота.",
     "editor.max_network": "Нет связи с MAX. Проверьте подключение к интернету.",
@@ -929,7 +1001,7 @@ _RU: dict[str, str] = {
         "Тестовое сообщение Letterbot: уведомления будут приходить в этот чат."
     ),
     # Settings editor (S2): page labels and settings.js messages
-    "editor.title": "Изменить настройки",
+    "editor.title": "Уведомления и почта",
     "editor.add": "Добавить ящик",
     "editor.telegram": "Telegram",
     "editor.history": "История",
@@ -986,11 +1058,10 @@ _RU: dict[str, str] = {
     "editor.cancel": "Отмена",
     "editor.reload": "Обновить",
     "editor.saved": (
-        "Сохранено в {time}. Резервная копия: {name}. Перезапустите Letterbot, "
-        "чтобы применить изменения."
+        "Сохранено в {time}. Резервная копия создана ({name})."
     ),
     "editor.saved_first": (
-        "Сохранено в {time}. Перезапустите Letterbot, чтобы применить изменения."
+        "Сохранено в {time}."
     ),
     "editor.conflict": "accounts.ini изменён на диске. Обновите страницу.",
     "editor.no_changes": "Нечего сохранять: поля не изменились.",
@@ -1016,7 +1087,7 @@ _RU: dict[str, str] = {
         "копию."
     ),
     "editor.restored": (
-        "Восстановлено {name} в {time}. Перезапустите Letterbot, чтобы применить."
+        "Восстановлено {name} в {time}."
     ),
     "editor.issues_title": "Проверьте:",
     "editor.request_failed": "Запрос не прошёл. Обновите страницу.",

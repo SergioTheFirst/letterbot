@@ -82,6 +82,7 @@ class FetchPlan:
     carried: Tuple[int, ...]
     # UIDVALIDITY of the Message-ID resync this poll ran in; None: normal poll.
     resync_epoch: Optional[int] = None
+    fetch_cap: int = 50
 
 
 @dataclass(frozen=True)
@@ -293,6 +294,7 @@ class ResilientIMAP:
         self._last_bootstrap_active = False
         self._last_message_ids: Dict[int, Optional[str]] = {}
         self._current_uidvalidity: Optional[int] = None
+        self._selected_uidvalidity: Optional[int] = None
         self._plan: Optional[FetchPlan] = None
         self.connect_timeout = float(connect_timeout)
         self.io_timeout = float(io_timeout)
@@ -350,7 +352,8 @@ class ResilientIMAP:
                 )
             client.login(self.account.user, self.account.password)
             # readonly (EXAMINE): fetching RFC822 must not set \Seen in the user's mailbox
-            client.select_folder(self.account.mailbox, readonly=True)
+            selected = client.select_folder(self.account.mailbox, readonly=True)
+            self._selected_uidvalidity = self._read_uidvalidity(selected)
             return client
         except Exception as e:
             raise IMAPError(f"Не удалось подключиться к IMAP: {e}") from e
@@ -363,6 +366,7 @@ class ResilientIMAP:
     def close(self) -> None:
         client = self._client
         self._client = None
+        self._selected_uidvalidity = None
         if client is None:
             return
         try:
@@ -412,9 +416,21 @@ class ResilientIMAP:
         the epoch of the UIDs it returned."""
         return self._current_uidvalidity
 
+    @staticmethod
+    def _read_uidvalidity(response: object) -> Optional[int]:
+        if not isinstance(response, dict):
+            return None
+        raw = response.get(b"UIDVALIDITY", response.get("UIDVALIDITY"))
+        try:
+            epoch = int(raw)
+        except (TypeError, ValueError):
+            return None
+        return epoch if epoch > 0 and not isinstance(raw, bool) else None
+
     def _fetch_uidvalidity(self) -> Optional[int]:
         def _status(client) -> Optional[int]:
-            folder_status = None
+            if self._selected_uidvalidity is not None:
+                return self._selected_uidvalidity
             if not hasattr(client, "folder_status"):
                 return None
             try:
@@ -425,17 +441,7 @@ class ResilientIMAP:
                 )
             except Exception:
                 return None
-            if not isinstance(folder_status, dict):
-                return None
-            raw = folder_status.get("UIDVALIDITY")
-            if raw is None:
-                raw = folder_status.get(b"UIDVALIDITY")
-            if raw is None:
-                return None
-            try:
-                return int(raw)
-            except (TypeError, ValueError):
-                return None
+            return self._read_uidvalidity(folder_status)
 
         try:
             return self._with_retries(_status)
@@ -701,7 +707,9 @@ class ResilientIMAP:
                 )
             else:
                 base_cursor = max(0, int(self._state.get_last_uid(state_login)))
-                attempts = self._state.get_uid_attempts(state_login)
+                attempts = self._state.get_uid_attempts(state_login, include_carried=True)
+                if attempts and previous_uidvalidity is not None and current_uidvalidity is None:
+                    raise IMAPError("Cannot verify UIDVALIDITY for pending IMAP messages")
         resync_epoch = self._resync_epoch(
             state_login, uidvalidity_changed, current_uidvalidity
         )
@@ -737,6 +745,9 @@ class ResilientIMAP:
         )
         scoped_uids = [uid for uid in scoped_uids if uid >= range_start]
         uids = sorted(set(all_uids) | set(scoped_uids))
+        # Previously selected UIDs survive a restart or the end of bootstrap.
+        pending = set(attempts).intersection(uids)
+        scoped_uids = sorted(set(scoped_uids) | pending)
         scoped_set = set(scoped_uids)
         policy_skipped = {uid for uid in uids if uid not in scoped_set}
         self._last_uidvalidity_changed = uidvalidity_changed
@@ -769,6 +780,7 @@ class ResilientIMAP:
                     internaldate_cutoff
                     and internal_date
                     and internal_date < internaldate_cutoff
+                    and uid not in pending
                 ):
                     policy_skipped.add(uid)
                     continue
@@ -793,8 +805,8 @@ class ResilientIMAP:
             fetch_cap = min(fetch_cap, self._bootstrap_max_messages)
             if len(eligible) > fetch_cap:
                 cut = len(eligible) - fetch_cap
-                policy_skipped.update(uid for uid, _, _ in eligible[:cut])
-                eligible = eligible[cut:]
+                policy_skipped.update(uid for uid, _, _ in eligible[:cut] if uid not in pending)
+                eligible = [item for item in eligible[:cut] if item[0] in pending] + eligible[cut:]
 
         messages: List[Tuple[int, bytes]] = []
         dead: set[int] = set()
@@ -869,6 +881,7 @@ class ResilientIMAP:
             fetch_failed=frozenset(fetch_failed),
             carried=tuple(carried),
             resync_epoch=resync_epoch,
+            fetch_cap=fetch_cap,
         )
         return messages
 
@@ -952,8 +965,8 @@ class ResilientIMAP:
         )
         return kept, known
 
-    def _oversize_stand_in(self, uid: int) -> bytes:
-        """A small message with the real From/Subject for mail over max_email_mb."""
+    def _oversize_stand_in(self, uid: int, meta: Dict[Any, Any]) -> bytes:
+        """Preserve identity and date without downloading an oversized body."""
         header_map = (
             self._with_retries(
                 lambda client: client.fetch([uid], ["BODY.PEEK[HEADER]"])
@@ -965,6 +978,11 @@ class ResilientIMAP:
         synthetic = EmailMessage()
         synthetic["From"] = header_msg.get("From", "")
         synthetic["Subject"] = header_msg.get("Subject", "")
+        message_id = _parse_message_id(meta) or _normalize_message_id(header_msg.get("Message-ID"))
+        if message_id:
+            synthetic["Message-ID"] = message_id
+        if _get_msg_date_utc(header_msg) is not None:
+            synthetic["Date"] = " ".join(str(header_msg["Date"]).split())
         synthetic.set_content("Письмо слишком большое и не было загружено полностью.")
         return synthetic.as_bytes()
 
@@ -972,7 +990,7 @@ class ResilientIMAP:
         """RFC822 of uid, or the stand-in when its size is over max_email_mb."""
         size = _parse_rfc822_size(meta)
         if size is not None and size > int(self.account.max_email_mb) * 1024 * 1024:
-            return self._oversize_stand_in(uid)
+            return self._oversize_stand_in(uid, meta)
         return self._fetch_rfc822_body(uid)
 
     def fetch_message_by_uid(
@@ -983,8 +1001,8 @@ class ResilientIMAP:
     ) -> MessageRefetch:
         """Refetch one stored message (rebuild a context lost on restart).
 
-        By UID unless the mailbox UIDVALIDITY is known to differ from
-        expected_uidvalidity; when it differs, or the UID no longer holds the
+        By UID only in a confirmed matching epoch. When it differs,
+        is unknown, or the UID no longer holds the
         message, by SEARCH HEADER Message-ID with exactly one hit. Content is
         returned only when its Message-ID equals expected_message_id (when
         known); after a UIDVALIDITY change a message without Message-ID
@@ -1010,13 +1028,14 @@ class ResilientIMAP:
         # unknown" the way _fetch_uidvalidity() reports any failure.
         self._with_retries(lambda client: client)
         current_uidvalidity = self._fetch_uidvalidity()
-        epoch_changed = (
-            expected_uidvalidity is not None
-            and current_uidvalidity is not None
-            and int(expected_uidvalidity) != current_uidvalidity
-        )
+        epoch_known = expected_uidvalidity is not None and current_uidvalidity is not None
+        epoch_changed = epoch_known and int(expected_uidvalidity) != current_uidvalidity
+        if not epoch_known and expected_message_id is None:
+            # Defer to the worker's bounded backoff. A reused UID may now
+            # refer to an unrelated message.
+            raise IMAPError("IMAP refetch requires UIDVALIDITY or Message-ID")
         mismatch = False
-        if uid > 0 and not epoch_changed:
+        if uid > 0 and epoch_known and not epoch_changed:
             meta = self.fetch_headers_and_size([uid]).get(uid)
             if meta is not None:
                 if expected_message_id in (None, _parse_message_id(meta)):
@@ -1060,7 +1079,11 @@ class ResilientIMAP:
             return None
         persisted = plan.returned & {int(uid) for uid in persisted_uids}
         failed = sorted(plan.fetch_failed | (plan.returned - persisted))
-        attempts = {} if plan.epoch_changed else state.get_uid_attempts(plan.login)
+        attempts = {} if plan.epoch_changed else state.get_uid_attempts(plan.login, include_carried=True)
+        # Preserve up to one more batch in the same atomic state. Deferred
+        # messages have not used any of their retry budget yet.
+        for uid in plan.carried[:plan.fetch_cap]:
+            attempts.setdefault(uid, 0)
         newly_dead: List[int] = []
         for uid in failed:
             attempts[uid] = attempts.get(uid, 0) + 1
@@ -1083,8 +1106,9 @@ class ResilientIMAP:
                 plan.login, plan.uidvalidity, mailbox=self.account.mailbox
             )
         state.update_check_time(plan.login)
+        unresolved = set(plan.carried) | set(failed) | plan.dead
         state.set_uid_attempts(
-            plan.login, {uid: n for uid, n in attempts.items() if uid > cursor}
+            plan.login, {uid: n for uid, n in attempts.items() if uid > cursor and uid in unresolved}
         )
         self._commit_resync_epoch(plan, state, cursor)
         log.info(

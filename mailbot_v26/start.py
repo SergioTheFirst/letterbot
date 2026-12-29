@@ -38,6 +38,7 @@ from mailbot_v26.bot_core.storage import Storage, StorageSchemaError
 from mailbot_v26.config_loader import (
     AccountConfig,
     BotConfig,
+    ConfigError,
     load_accounts_config,
     load_config as load_ini_config,
     load_general_config,
@@ -50,6 +51,8 @@ from mailbot_v26.config_loader import (
 )
 from mailbot_v26.config.paths import app_root, resolve_config_paths, runtime_log_path
 from mailbot_v26.account_identity import logins_match, normalize_login
+from mailbot_v26.config.route_status import RouteStatus, route_version
+from mailbot_v26.tools.config_bootstrap import imap_connection_issues
 from mailbot_v26.config_yaml import (
     ConfigError as YamlConfigError,
     SCHEMA_NEWER_MESSAGE,
@@ -60,6 +63,7 @@ from mailbot_v26.config_yaml import (
 )
 from mailbot_v26.health.mail_accounts import (
     _mask_login,
+    MailAccountHealth,
     run_startup_mail_account_healthcheck,
 )
 from mailbot_v26.imap_client import MAX_UID_FETCH_ATTEMPTS, IMAPError, ResilientIMAP
@@ -212,6 +216,9 @@ def _run_startup_preflight(config_dir: Path) -> tuple[bool, list[str], list[str]
             continue
 
         section = parser[section_name]
+        critical.extend(
+            msg.format(section=section_name) for msg in imap_connection_issues(section)
+        )
         missing = [
             key
             for key in ("login", "password", "host")
@@ -453,29 +460,53 @@ def _sender(config: BotConfig) -> Sender:
     return select_sender(getattr(config.keys, "max_delivery", None), send_telegram)
 
 
+class RouteConflict(RuntimeError):
+    """Do not poll or post through a configuration that was revoked on disk."""
+
+
 def _reload_max_route(config_dir: Path, current: BotConfig) -> BotConfig | None:
-    """Apply a MAX switch between cycles, keeping mail, storage and flags stable."""
-    try:
-        keys = load_keys_config(config_dir)
-        if keys.max_delivery == current.keys.max_delivery:
-            return None
-        accounts = load_accounts_config(config_dir)
-        if not accounts or keys != load_keys_config(config_dir):
-            raise ValueError("incomplete configuration")
-        # Never change mailbox credentials or add untested mailboxes on a route
-        # switch. On return to Telegram restore each mailbox's own chat.
-        candidate = replace(current, accounts=accounts, keys=keys)
-        if validate_telegram_contract(candidate, config_dir=config_dir):
-            raise ValueError("invalid destination")
-        routes = {(a.account_id, a.login): a.telegram_chat_id for a in accounts}
-        updated = [
-            replace(a, telegram_chat_id=routes[(a.account_id, a.login)])
-            for a in current.accounts
-        ]
-        return replace(current, keys=keys, accounts=updated)
-    except (OSError, ValueError, KeyError, configparser.Error) as exc:
-        logger.error("delivery_reload_rejected error_class=%s", type(exc).__name__)
+    """A route-only edit may be applied live. A mailbox edit needs a fresh login."""
+    keys = load_keys_config(config_dir)
+    accounts = load_accounts_config(config_dir)
+    if not accounts or not _run_startup_preflight(config_dir)[0]:
+        raise RouteConflict("invalid")
+    candidate = replace(current, accounts=accounts, keys=keys)
+    if validate_telegram_contract(candidate, config_dir=config_dir):
+        raise RouteConflict("invalid")
+    # Compare the *whole* mailbox, excluding only its destination. Never
+    # attach a new route to stale credentials, or keep polling a removed box.
+    if [replace(a, telegram_chat_id="") for a in accounts] != [
+        replace(a, telegram_chat_id="") for a in current.accounts
+    ]:
+        raise RouteConflict("restart_required")
+    if keys == current.keys and accounts == current.accounts:
         return None
+    return candidate
+
+
+def _refresh_delivery(
+    folder: Path, current: BotConfig, status: RouteStatus, install: Callable[[BotConfig], None]
+) -> BotConfig:
+    version = None
+    try:
+        version = route_version(folder)
+        updated = _reload_max_route(folder, current)
+        if route_version(folder) != version:
+            raise RouteConflict("pending")
+        if updated is not None:
+            install(updated)
+            current = updated
+    except RouteConflict as exc:
+        status.publish(version, None, str(exc))
+        raise
+    except (OSError, ConfigError, ValueError, KeyError, configparser.Error) as exc:
+        status.publish(version, None, "invalid")
+        raise RouteConflict("invalid") from exc
+    channel = "MAX" if current.keys.max_delivery else "Telegram"
+    status.publish(version, channel)
+    if updated is not None:
+        logger.info("delivery_reloaded channel=%s", channel)
+    return current
 
 
 def _build_system_payload(
@@ -1099,6 +1130,10 @@ def _settle_write(action, *args, email_id: int, what: str) -> None:
         )
 
 
+def _guard_channel(guard: EmailDeliveryGuard) -> str:
+    return "MAX" if (guard.chat_id or "").startswith("max:") else "Telegram"
+
+
 def _update_telegram_health(
     guard: EmailDeliveryGuard,
     ctx: PipelineContext,
@@ -1109,7 +1144,7 @@ def _update_telegram_health(
     # Same component the premium processor updates, so a later legacy success
     # also clears a degraded mode set by an unconfirmed delivery.
     change = processor_module.system_health.update_component(
-        "Telegram", available, reason=reason
+        _guard_channel(guard), available, reason=reason
     )
     processor_module._notify_system_mode_change(
         change=change,
@@ -1145,6 +1180,7 @@ def _record_delivery_unknown(
         return  # the premium processor already reported it
     _update_telegram_health(guard, ctx, available=False, reason=DELIVERY_UNKNOWN)
     payload: dict[str, object] = {
+        "channel": _guard_channel(guard),
         "attempts": attempts,
         "error": DELIVERY_UNKNOWN,
         "delivery_state": "unknown",
@@ -1202,6 +1238,14 @@ def _record_delivery_failed(
         what="set_email_delivery_failed",
     )
     error_class = "DeliveryError"
+    _update_telegram_health(guard, ctx, available=False, reason=error_class)
+    _emit_contract_event(
+        event_type=EventType.TELEGRAM_FAILED,
+        ts_utc=datetime.now(timezone.utc).timestamp(), account_id=ctx.account_email,
+        email_id=email_id,
+        payload={"channel": _guard_channel(guard), "delivered": False,
+                 "error_class": error_class, "attempts": attempts},
+    )
     logger.error(
         "telegram_delivery_failed email_id=%s attempts=%s error_class=%s error=%s",
         email_id,
@@ -1214,6 +1258,7 @@ def _record_delivery_failed(
         timestamp=datetime.now(timezone.utc),
         email_id=email_id,
         payload={
+            "channel": _guard_channel(guard),
             "attempts": attempts,
             "error": error,
             "error_class": error_class,
@@ -1252,14 +1297,14 @@ def _settle_email_delivery(
                 type="telegram_delivery_succeeded",
                 timestamp=datetime.now(timezone.utc),
                 email_id=email_id,
-                payload={"attempt": attempts},
+                payload={"attempt": attempts, "channel": _guard_channel(guard)},
             )
             _emit_contract_event(
                 event_type=EventType.TELEGRAM_DELIVERED,
                 ts_utc=datetime.now(timezone.utc).timestamp(),
                 account_id=ctx.account_email,
                 email_id=email_id,
-                payload={"attempt": attempts},
+                payload={"attempt": attempts, "channel": _guard_channel(guard)},
             )
         return True
     if outcome == "duplicate":
@@ -1897,6 +1942,7 @@ def _process_queue(
                             account_id=ctx.account_email,
                             email_id=email_id,
                             payload={
+                                "channel": "MAX" if getattr(config.keys, "max_delivery", None) else "Telegram",
                                 "attempts": attempts,
                                 "error": str(queue_exc),
                                 "error_class": error_class,
@@ -2245,6 +2291,20 @@ def _process_due_snoozes(*, storage: Storage, config: BotConfig) -> None:
         email_id = int(item["email_id"])
         deliver_at = str(item["deliver_at_utc"])
         attempts = int(item.get("attempts") or 0)
+        delivery_key = f"snooze:{snooze_id}"
+        legacy_key = _build_telegram_delivery_key(
+            email_id=email_id, kind="snooze", snooze_ts=deliver_at
+        )
+        # The original email's delivery is not proof of this reminder.
+        prior = storage.get_telegram_delivery_state(delivery_key, None)
+        if prior is None:
+            prior = storage.get_telegram_delivery_state(legacy_key, None)
+        if prior is not None:
+            if prior == "confirmed":
+                storage.mark_snooze_delivered(snooze_id=snooze_id)
+            else:
+                storage.mark_snooze_unsent(snooze_id=snooze_id, unknown=True)
+            continue
         account = _snooze_account(storage, config, email_id)
         if account is None:
             # Never fall back to another account's chat: keep it pending.
@@ -2269,21 +2329,7 @@ def _process_due_snoozes(*, storage: Storage, config: BotConfig) -> None:
             snoozed_at_utc=str(item.get("snoozed_at_utc") or ""),
             locale=ui_locale,
         )
-        delivery_key = _build_telegram_delivery_key(
-            email_id=email_id,
-            kind="snooze",
-            snooze_ts=deliver_at,
-        )
-        dedup_state = storage.reserve_telegram_delivery(
-            delivery_key=delivery_key,
-            email_id=email_id,
-            account_id=account.login,
-            chat_id=account.telegram_chat_id,
-            kind="snooze",
-        )
-        if dedup_state == "duplicate":
-            storage.mark_snooze_delivered(snooze_id=snooze_id)
-            continue
+
         payload = TelegramPayload(
             html_text=telegram_safe(
                 f"{'⏰ Reminder' if str(ui_locale).startswith('en') else '⏰ Напоминание'}\n\n{reminder_text}"
@@ -2301,27 +2347,83 @@ def _process_due_snoozes(*, storage: Storage, config: BotConfig) -> None:
                 locale=ui_locale,
             ),
         )
-        result = _sender(config)(payload)
-        if result.delivered:
-            storage.mark_snooze_delivered(snooze_id=snooze_id)
-            if dedup_state == "reserved":
-                storage.finalize_telegram_delivery(
-                    delivery_key=delivery_key,
-                    telegram_message_id=(
-                        str(result.message_id)
-                        if result.message_id is not None
-                        else None
-                    ),
-                )
+        dedup_state = storage.reserve_telegram_delivery(
+            delivery_key=delivery_key, email_id=email_id, account_id=account.login,
+            chat_id=account.telegram_chat_id, kind="snooze",
+        )
+        if dedup_state == "duplicate":
+            if storage.get_telegram_delivery_state(delivery_key, None) == "confirmed":
+                storage.mark_snooze_delivered(snooze_id=snooze_id)
+            else:
+                storage.mark_snooze_unsent(snooze_id=snooze_id, unknown=True)
             continue
-        if dedup_state == "reserved":
-            storage.release_telegram_delivery(delivery_key=delivery_key)
+        if dedup_state != "reserved":
+            logger.warning("snooze_reserve_unavailable snooze_id=%s", snooze_id)
+            continue
+        try:
+            result = _sender(config)(payload)
+        except Exception as exc:
+            logger.error("snooze_sender_error snooze_id=%s class=%s", snooze_id, type(exc).__name__)
+            storage.mark_snooze_unsent(snooze_id=snooze_id, unknown=True)
+            continue
+        if result.delivered:
+            storage.mark_snooze_delivered(
+                snooze_id=snooze_id,
+                delivery_key=delivery_key,
+                message_id=str(result.message_id) if result.message_id is not None else None,
+            )
+            continue
+        if result.maybe_delivered or not result.retryable:
+            storage.mark_snooze_unsent(snooze_id=snooze_id, unknown=result.maybe_delivered)
+            continue
         next_attempts, next_iso = _snooze_retry_at(now, attempts)
+        if result.retry_after:
+            next_iso = max(next_iso, (now + timedelta(seconds=result.retry_after)).isoformat())
         storage.reschedule_snooze_retry(
             snooze_id=snooze_id,
             next_deliver_at_utc=next_iso,
             attempts=next_attempts,
-            error=result.error or "snooze telegram delivery failed",
+            error=result.error or "snooze delivery failed",
+            release_key=delivery_key,
+        )
+
+
+def _record_startup_failures(
+    manager: AccountRuntimeHealthManager, accounts: list[AccountConfig],
+    results: list[MailAccountHealth], now: datetime,
+) -> None:
+    by_id = {result.account_id: result for result in results}
+    for account in accounts:
+        manager.register_account(account)
+        result = by_id.get(account.account_id)
+        if result is None:
+            continue
+        if result.status != "OK":
+            manager.on_failure(account.account_id, RuntimeError(result.error or "IMAP unavailable"), now)
+        elif manager.get_state(account.account_id).consecutive_failures:
+            # Successful login after a restart cancels yesterday's pending alarm.
+            manager.on_success(account.account_id, now)
+
+
+def _deliver_mail_alerts(
+    manager: AccountRuntimeHealthManager, accounts: list[AccountConfig], config: BotConfig
+) -> None:
+    now = datetime.now(timezone.utc)
+    for account in accounts:
+        def send(text: str, mailbox=account):
+            payload = _build_system_payload(
+                text=text, bot_token=config.keys.telegram_bot_token,
+                chat_id=mailbox.telegram_chat_id, priority="🔴",
+            )
+            return _sender(config)(payload)
+
+        try:
+            manager.deliver_pending(account.account_id, now, send)
+        except OSError as exc:
+            logger.warning("imap_alert_state_failed error_class=%s", type(exc).__name__)
+    if accounts:
+        processor_module.system_health.update_component(
+            "Mail", any(not manager.get_state(a.account_id).consecutive_failures for a in accounts)
         )
 
 
@@ -2337,6 +2439,7 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
 
     storage: Storage | None = None
     instance_lock: InstanceLock | None = None
+    route_status: RouteStatus | None = None
     runtime_health = AccountRuntimeHealthManager(
         CURRENT_DIR / "data" / "runtime_health.json",
         locale_resolver=lambda: processor_module._resolve_outbound_ui_locale(),
@@ -2441,9 +2544,10 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
             config,
             _sender(config),
             return_outcome=True,
+            defer_alerts=True,
         )
         if hasattr(mail_health, "accounts_to_poll"):
-            accounts_to_poll = list(mail_health.accounts_to_poll)
+            accounts_to_poll = list(config.accounts)
             mail_results = list(getattr(mail_health, "results", []) or [])
             mail_unavailable_reason = str(
                 getattr(mail_health, "unavailable_reason", "") or ""
@@ -2453,8 +2557,9 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
             accounts_to_poll = list(mail_health or [])
             mail_results = []
             mail_unavailable_reason = ""
-        for account in config.accounts:
-            runtime_health.register_account(account)
+        _record_startup_failures(
+            runtime_health, list(config.accounts), mail_results, datetime.now(timezone.utc)
+        )
 
         llm_any_ok = False
         try:
@@ -2607,6 +2712,19 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
         inbound_client, inbound_processor, allowed_chat_ids = _build_inbound_stack(
             config
         )
+        if load_config is _ORIGINAL_LOAD_CONFIG and resolved_paths.two_file_mode:
+            route_status = RouteStatus(resolved_config_dir, polling_interval)
+
+        def install_route(updated: BotConfig) -> None:
+            nonlocal inbound_client, inbound_processor, allowed_chat_ids
+            inbound = _build_inbound_stack(updated)
+            processor_module.system_health.reset_delivery()
+            processor.config = updated
+            configure_pipeline(
+                updated, processor, enable_premium_processor=flags.ENABLE_PREMIUM_PROCESSOR
+            )
+            inbound_client, inbound_processor, allowed_chat_ids = inbound
+
         print("[OK] Ready to work\n")
 
         # Start web UI in background thread when running as frozen EXE
@@ -2649,66 +2767,50 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
 
                 try:
                     now_mono = time.monotonic()
-                    if now_mono - last_reload_at >= reload_interval:
+                    if route_status is not None:
+                        config = _refresh_delivery(
+                            resolved_config_dir, config, route_status, install_route
+                        )
+                        accounts_to_poll = list(config.accounts)
+                    elif config_path is not None and now_mono - last_reload_at >= reload_interval:
                         last_reload_at = now_mono
-                        if config_path is None:
-                            if load_config is _ORIGINAL_LOAD_CONFIG and resolved_paths.two_file_mode:
-                                updated = _reload_max_route(resolved_config_dir, config)
-                                if updated is not None:
-                                    inbound = _build_inbound_stack(updated)
-                                    polling_ids = {a.account_id for a in accounts_to_poll}
-                                    accounts_to_poll = [
-                                        a for a in updated.accounts if a.account_id in polling_ids
-                                    ]
-                                    config = updated
-                                    processor.config = config
-                                    configure_pipeline(
-                                        config, processor,
-                                        enable_premium_processor=flags.ENABLE_PREMIUM_PROCESSOR,
-                                    )
-                                    inbound_client, inbound_processor, allowed_chat_ids = inbound
-                                    logger.info(
-                                        "delivery_reloaded channel=%s",
-                                        "MAX" if config.keys.max_delivery else "Telegram",
-                                    )
+                        try:
+                            reloaded_raw = load_yaml_config(config_path)
+                        except YamlConfigError as exc:
+                            logger.error("config_reload_failed error=%s", exc)
+                            reloaded_raw = None
+                        if reloaded_raw is None:
+                            pass
                         else:
-                            try:
-                                reloaded_raw = load_yaml_config(config_path)
-                            except YamlConfigError as exc:
-                                logger.error("config_reload_failed error=%s", exc)
-                                reloaded_raw = None
-                            if reloaded_raw is None:
-                                pass
+                            ok, error = validate_yaml_config(reloaded_raw)
+                            if ok:
+                                updated_config = build_bot_config(
+                                    reloaded_raw,
+                                    repo_root=REPO_ROOT,
+                                )
+                                config = updated_config
+                                raw_config = reloaded_raw
+                                polling_interval, reload_interval = (
+                                    get_polling_intervals(raw_config)
+                                )
+                                processor.config = config
+                                configure_pipeline(config, processor)
+                                accounts_to_poll = list(config.accounts)
+                                for account in config.accounts:
+                                    runtime_health.register_account(account)
+                                (
+                                    inbound_client,
+                                    inbound_processor,
+                                    allowed_chat_ids,
+                                ) = _build_inbound_stack(config)
+                                logger.info(
+                                    "config_reloaded accounts=%s",
+                                    len(config.accounts),
+                                )
                             else:
-                                ok, error = validate_yaml_config(reloaded_raw)
-                                if ok:
-                                    updated_config = build_bot_config(
-                                        reloaded_raw,
-                                        repo_root=REPO_ROOT,
-                                    )
-                                    config = updated_config
-                                    raw_config = reloaded_raw
-                                    polling_interval, reload_interval = (
-                                        get_polling_intervals(raw_config)
-                                    )
-                                    processor.config = config
-                                    configure_pipeline(config, processor)
-                                    accounts_to_poll = list(config.accounts)
-                                    for account in config.accounts:
-                                        runtime_health.register_account(account)
-                                    (
-                                        inbound_client,
-                                        inbound_processor,
-                                        allowed_chat_ids,
-                                    ) = _build_inbound_stack(config)
-                                    logger.info(
-                                        "config_reloaded accounts=%s",
-                                        len(config.accounts),
-                                    )
-                                else:
-                                    logger.error(
-                                        "config_reload_invalid error=%s", error
-                                    )
+                                logger.error(
+                                    "config_reload_invalid error=%s", error
+                                )
 
                     if inbound_client is not None:
                         try:
@@ -3040,7 +3142,7 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
 
                         except Exception as e:
                             now_utc = datetime.now(timezone.utc)
-                            should_alert, alert_text = runtime_health.on_failure(
+                            runtime_health.on_failure(
                                 account.account_id, e, now_utc
                             )
                             state_snapshot = runtime_health.get_state(
@@ -3094,21 +3196,8 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                                 ),
                                 backoff_minutes=backoff_minutes,
                             )
-                            if should_alert:
-                                payload = _build_system_payload(
-                                    text=alert_text,
-                                    bot_token=config.keys.telegram_bot_token,
-                                    chat_id=account.telegram_chat_id,
-                                    priority="🔴",
-                                )
-                                result = _sender(config)(payload)
-                                digest_logger.warning(
-                                    "imap_account_alert_sent",
-                                    account_id=account.account_id,
-                                    login=login,
-                                    delivered=result.delivered,
-                                )
 
+                    _deliver_mail_alerts(runtime_health, accounts_to_poll, config)
                     if storage:
                         try:
                             _process_queue(
@@ -3126,6 +3215,9 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                         telegram_sender=_sender(config),
                         logger=digest_logger,
                     )
+                except RouteConflict as exc:
+                    # Stay in the timed loop so fixing/restoring the file can resume work.
+                    logger.error("delivery_paused reason=%s cycle=%d", exc, cycle)
                 except Exception:
                     logger.exception("Cycle %d failed", cycle)
 
@@ -3151,6 +3243,8 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
             print("\n\n[STOP] Stopped by user")
             logger.info("Stopped by user")
     finally:
+        if route_status is not None:
+            route_status.close()
         if storage:
             storage.close()
         if instance_lock is not None:

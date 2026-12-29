@@ -70,6 +70,8 @@ build/
 state.json
 mailbot_v26/state.json
 mailbot_v26/data/runtime_health.json
+.letterbot-route.json
+.letterbot-route.tmp
 
 # Runtime backups, locks and keys (may contain passwords or user data)
 *.bak-*

@@ -358,3 +358,49 @@ def test_network_failure_raises_imap_error(
             7, expected_uidvalidity=100, expected_message_id=MESSAGE_ID
         )
     assert fake.login_calls == 2
+
+
+@pytest.mark.parametrize("stored, current", [(100, None), (None, 100), (None, None)])
+def test_refetch_without_confirmed_epoch_or_message_id_waits(fake, account, stored, current):
+    fake.uidvalidity = current
+    fake.set_messages({7: server_item(raw_email("<different@example.org>"))})
+    with pytest.raises(IMAPError, match="UIDVALIDITY"):
+        ResilientIMAP(account).fetch_message_by_uid(7, expected_uidvalidity=stored)
+    assert fetched_uids(fake) == set()
+
+
+def test_select_folder_confirms_epoch_when_status_missing(fake, account, monkeypatch):
+    fake.uidvalidity = None
+    monkeypatch.setattr(fake, "select_folder", lambda *a, **kw: {b"UIDVALIDITY": 100})
+    raw = raw_email(None)
+    fake.set_messages({7: server_item(raw)})
+    client = ResilientIMAP(account)
+    assert client.fetch_message_by_uid(7, expected_uidvalidity=100).raw == raw
+    monkeypatch.setattr(fake, "select_folder", lambda *a, **kw: {})
+    with pytest.raises(IMAPError, match="UIDVALIDITY"):
+        client.fetch_message_by_uid(7, expected_uidvalidity=100)
+
+
+def test_unknown_epoch_requires_unique_message_id_even_at_original_uid(fake, account):
+    fake.uidvalidity = None
+    fake.set_messages({7: server_item(raw_email()), 8: server_item(raw_email())})
+    client = ResilientIMAP(account)
+    result = client.fetch_message_by_uid(7, 100, MESSAGE_ID)
+    assert result.reason == "ambiguous_message_id"
+    assert _body_fetches(fake) == []
+    fake.set_messages({7: server_item(raw_email())})
+    assert client.fetch_message_by_uid(7, 100, MESSAGE_ID).raw == raw_email()
+
+
+@pytest.mark.parametrize("omit_full_id", [True, False])
+def test_oversize_preserves_message_id_and_date_without_body(fake, account, omit_full_id):
+    item = server_item(raw_email(), size=3 * 1024 * 1024)
+    if omit_full_id:
+        item[b"RFC822"] = raw_email(None)
+    fake.set_messages({7: item})
+    client = ResilientIMAP(account, max_email_mb=1, start_time=START)
+    [(uid, raw)] = client.fetch_new_messages()
+    stand_in = email.message_from_bytes(raw)
+    assert stand_in["Message-ID"] == client.last_message_ids[uid] == MESSAGE_ID
+    assert stand_in["Date"] == email.message_from_bytes(raw_email())["Date"]
+    assert _body_fetches(fake) == []

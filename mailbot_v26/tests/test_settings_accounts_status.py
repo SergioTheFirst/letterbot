@@ -768,7 +768,7 @@ def test_line_outside_any_section_is_unreadable(tmp_path: Path) -> None:
     _assert_no_secrets(status)
 
 
-def test_bad_port_and_bad_ssl_skip_the_mailbox_without_blocking(tmp_path: Path) -> None:
+def test_bad_port_and_bad_ssl_block_interactive_startup(tmp_path: Path) -> None:
     text = (
         _account(port="99999")
         + _account("second_mail", login="second@yandex.ru", host="imap.yandex.ru", use_ssl="maybe")
@@ -782,7 +782,7 @@ def test_bad_port_and_bad_ssl_skip_the_mailbox_without_blocking(tmp_path: Path) 
     assert [issue["code"] for issue in first["issues"]] == ["bad_port"]
     assert second["state"] == "setup_incomplete"
     assert [issue["code"] for issue in second["issues"]] == ["bad_ssl"]
-    assert status["startup_blocked"] is False
+    assert status["startup_blocked"] is True
     assert {"gmail", "yandex", "generic"} <= set(_card_ids(status))
 
 

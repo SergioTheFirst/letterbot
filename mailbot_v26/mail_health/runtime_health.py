@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -9,6 +10,9 @@ from typing import Callable, Dict, Tuple
 from mailbot_v26.config_loader import AccountConfig
 from mailbot_v26.health.mail_accounts import _mask_login
 from mailbot_v26.ui.i18n import DEFAULT_LOCALE
+from mailbot_v26.worker.telegram_sender import DeliveryResult
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -23,6 +27,10 @@ class AccountRuntimeState:
     cooldown_reason: str | None = None
     last_alert_sent_at_utc: datetime | None = None
     last_alert_fingerprint: str | None = None
+    alert_fingerprint: str | None = None
+    alert_state: str | None = None
+    alert_attempts: int = 0
+    alert_due_at_utc: datetime | None = None
 
 
 @dataclass
@@ -110,6 +118,8 @@ class AccountRuntimeHealthManager:
             cooldown_reason = "repeated_handshake_connect_failures"
         else:
             backoff_minutes = self._calculate_backoff_minutes(consecutive_failures)
+            if failure_bucket == "imap_auth":
+                backoff_minutes = max(15, backoff_minutes)
             next_retry_at = now_utc + timedelta(minutes=backoff_minutes)
 
         updated = AccountRuntimeState(
@@ -131,16 +141,62 @@ class AccountRuntimeHealthManager:
             failure_bucket=failure_bucket,
         )
 
-        should_alert = self._should_alert(updated, fingerprint, now_utc)
+        # An attempt in progress must never be mistaken for a confirmed delivery.
+        # Keep retries independent of the (potentially much longer) IMAP backoff.
+        if state.alert_fingerprint == fingerprint:
+            updated.alert_fingerprint = fingerprint
+            updated.alert_state = state.alert_state
+            updated.alert_attempts = state.alert_attempts
+            updated.alert_due_at_utc = state.alert_due_at_utc
+        should_alert = updated.alert_state is None and self._should_alert(updated, fingerprint, now_utc)
         if should_alert:
-            updated.last_alert_sent_at_utc = now_utc
-            updated.last_alert_fingerprint = fingerprint
+            updated.alert_fingerprint = fingerprint
+            updated.alert_state = "pending"
+            updated.alert_due_at_utc = now_utc
 
         self._states[account_id] = updated
         self._save_state()
 
         alert_text = self._build_alert_text(account_id, updated, now_utc)
         return should_alert, alert_text
+
+    def deliver_pending(
+        self, account_id: str, now_utc: datetime, send: Callable[[str], DeliveryResult]
+    ) -> None:
+        state = self._get_state(account_id)
+        if (
+            state.alert_state != "pending" or not state.consecutive_failures
+            or not state.alert_due_at_utc or state.alert_due_at_utc > now_utc
+        ):
+            return
+        # Persist the uncertainty *before* posting. A crash after the request
+        # cannot cause another post when the worker starts again.
+        state.alert_state = "unknown"
+        state.alert_due_at_utc = None
+        state.alert_attempts += 1
+        self._save_state()
+        try:
+            result = send(self._build_alert_text(account_id, state, now_utc))
+        except Exception as exc:
+            logger.warning("imap_alert_unknown error_class=%s", type(exc).__name__)
+            return
+        if result.delivered:
+            state.last_alert_sent_at_utc = now_utc
+            state.last_alert_fingerprint = state.alert_fingerprint
+            state.alert_fingerprint = None
+            state.alert_state = None
+        elif getattr(result, "maybe_delivered", False):
+            logger.warning("imap_alert_unknown account_id=%s", account_id)
+        elif getattr(result, "retryable", False) and state.alert_attempts < 4:
+            delay = max(60 * self._calculate_backoff_minutes(state.alert_attempts),
+                        getattr(result, "retry_after", None) or 0)
+            state.alert_due_at_utc = now_utc + timedelta(seconds=delay)
+            state.alert_state = "pending"
+        else:
+            state.alert_state = "failed"
+        self._save_state()
+        logger.info("imap_alert_result account_id=%s status=%s", account_id,
+                    state.alert_state or "delivered")
 
     def _should_alert(
         self, state: AccountRuntimeState, fingerprint: str, now_utc: datetime
@@ -334,6 +390,10 @@ class AccountRuntimeHealthManager:
                     raw.get("last_alert_sent_at_utc")
                 ),
                 last_alert_fingerprint=raw.get("last_alert_fingerprint"),
+                alert_fingerprint=raw.get("alert_fingerprint"),
+                alert_state=raw.get("alert_state"),
+                alert_attempts=raw.get("alert_attempts", 0),
+                alert_due_at_utc=self._parse_dt(raw.get("alert_due_at_utc")),
             )
 
     def _save_state(self) -> None:
@@ -345,6 +405,7 @@ class AccountRuntimeHealthManager:
                 "next_retry_at_utc": self._format_dt(state.next_retry_at_utc),
                 "cooldown_until_utc": self._format_dt(state.cooldown_until_utc),
                 "last_alert_sent_at_utc": self._format_dt(state.last_alert_sent_at_utc),
+                "alert_due_at_utc": self._format_dt(state.alert_due_at_utc),
             }
         tmp_path = self._state_path.with_suffix(".tmp")
         tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

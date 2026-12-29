@@ -63,6 +63,12 @@ class SystemHealth:
         self._components.clear()
         self._mode = OperationalMode.FULL
 
+    def reset_delivery(self) -> None:
+        """Do not carry a failure over to a new bot or channel."""
+        for component in ("Telegram", "MAX"):
+            self._components.pop(component, None)
+        self._evaluate_mode()
+
     def update_component(
         self, component: str, available: bool, reason: str | None = None
     ) -> ModeChange | None:
@@ -110,6 +116,8 @@ class SystemHealth:
         if change.current == OperationalMode.DEGRADED_NO_LLM:
             return f"{label}\nAI-анализ временно недоступен."
         if change.current == OperationalMode.DEGRADED_NO_TELEGRAM:
+            if self.component_state("MAX") == COMPONENT_DEGRADED:
+                return "MAX временно недоступен."
             return f"{label}\nTelegram временно недоступен."
         return f"{label}\nCRM временно недоступен."
 
@@ -133,7 +141,9 @@ class SystemHealth:
         crm = self._components.get("CRM")
         mail = self._components.get("Mail")
         llm = self._components.get("LLM")
-        telegram = self._components.get("Telegram")
+        # Keep the legacy delivery-mode value used by policy and persisted
+        # snapshots, but track the active transport by its real name.
+        delivery = self._components.get("MAX") or self._components.get("Telegram")
 
         if crm is not None and crm.available is False:
             return OperationalMode.EMERGENCY_READ_ONLY, crm.reason or "CRM unavailable"
@@ -144,10 +154,10 @@ class SystemHealth:
             )
         if llm is not None and llm.available is False:
             return OperationalMode.DEGRADED_NO_LLM, llm.reason or "LLM unavailable"
-        if telegram is not None and telegram.available is False:
+        if delivery is not None and delivery.available is False:
             return (
                 OperationalMode.DEGRADED_NO_TELEGRAM,
-                telegram.reason or "Telegram unavailable",
+                delivery.reason or f"{delivery.name} unavailable",
             )
         return OperationalMode.FULL, "All components healthy"
 

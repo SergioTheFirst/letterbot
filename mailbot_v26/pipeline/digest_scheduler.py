@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import configparser
+import hashlib
+import json
 import logging
 import sqlite3
 from contextlib import closing
@@ -524,6 +526,14 @@ _WEEKLY_NO_CONTENT_KEY = "digest:weekly_no_content_week"
 _WEEKLY_SKIP_STATE_KEY = "digest:weekly_skip_state"
 
 
+def _empty_digest_key(prefix: str, chat_id: str, logins: Iterable[str]) -> str:
+    # An empty result describes a recipient and a group. A completed send
+    # retains the original per-account protection across route changes.
+    members = sorted({normalize_login(login) for login in logins})
+    scope = json.dumps([chat_id, members], separators=(",", ":")).encode("utf-8")
+    return f"{prefix}:group:{hashlib.sha256(scope).hexdigest()}"
+
+
 def _digest_marker_key(prefix: str, account_email: str) -> str:
     return f"{prefix}:{account_email.strip().lower()}"
 
@@ -1015,6 +1025,7 @@ def _run_daily_digest(
     now_utc = now.astimezone(timezone.utc)
     day_key = _daily_window_key(now)
     # Data of the accounts routed to this chat only (B8), from the live config.
+    account_emails = tuple(account_emails)
     scope_account_emails = _chat_scope_ids(account_emails)
 
     def _checked(**fields: object) -> None:
@@ -1054,7 +1065,7 @@ def _run_daily_digest(
         return
 
     marker_store = RuntimeOverrideStore(storage.knowledge_db.path)
-    no_content_key = _digest_marker_key(_DAILY_NO_CONTENT_KEY, account_email)
+    no_content_key = _empty_digest_key(_DAILY_NO_CONTENT_KEY, chat_id, account_emails)
     if marker_store.get_value(no_content_key) == day_key:
         _checked(decision="skipped", reason="no_content_already_evaluated")
         return
@@ -1258,7 +1269,8 @@ def _run_weekly_digest(
         _skipped("already_sent")
         return
 
-    no_content_key = _digest_marker_key(_WEEKLY_NO_CONTENT_KEY, account_email)
+    account_emails = tuple(account_emails)
+    no_content_key = _empty_digest_key(_WEEKLY_NO_CONTENT_KEY, chat_id, account_emails)
     if marker_store.get_value(no_content_key) == week_key:
         _skipped("no_content_already_evaluated", skip_event=False)
         return

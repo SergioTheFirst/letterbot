@@ -393,3 +393,65 @@ def test_commit_is_one_shot_per_successful_fetch(
     assert client.commit_cursor([]) is None
     assert state.get_last_uid(LOGIN) == 1
 
+
+@pytest.mark.parametrize("resync", [False, True])
+@pytest.mark.parametrize("restart", [False, True])
+def test_selected_prestart_uids_survive_body_failure_and_carry(tmp_path, account, fake, resync, restart):
+    path = tmp_path / "state.json"
+    state = StateManager(path)
+    if resync:
+        state.update_uidvalidity(LOGIN, 6)
+        state.update_last_uid(LOGIN, 30)
+    fake.uidvalidity = 7
+    fake.set_messages(_messages([1, 2, 3, 4], start=START - timedelta(hours=1)))
+    fake.body_fail_uids = {2, 3}
+    first = ResilientIMAP(
+        account, state, START, first_run_bootstrap=not resync, first_run_bootstrap_max_messages=3
+    )
+    assert first.fetch_new_messages() == []
+    result = first.commit_cursor([])
+    assert result.cursor == 1
+    assert result.failed_uids == (2, 3)
+    assert result.carried == (4,)
+    assert state.get_uid_attempts(LOGIN) == {2: 1, 3: 1}
+    if restart:
+        state.save()
+        state = StateManager(path)
+    fake.body_fail_uids.clear()
+    second = ResilientIMAP(account, state, START + timedelta(days=3) if restart else START)
+    assert _uids(second.fetch_new_messages()) == [2, 3, 4]
+    assert second.last_message_id_resync is resync
+    assert second.commit_cursor([2, 3, 4]).cursor == 4
+    assert state.get_uid_attempts(LOGIN, include_carried=True) == {}
+    assert second.fetch_new_messages() == []
+
+
+def test_prestart_repeated_failure_is_reported_once(tmp_path, account, fake):
+    state = StateManager(tmp_path / "state.json")
+    fake.uidvalidity = 7
+    fake.set_messages(_messages([1], start=START - timedelta(hours=1)))
+    fake.body_fail_uids = {1}
+    results = []
+    for index in range(4):
+        poll = ResilientIMAP(account, state, START, first_run_bootstrap=index == 0)
+        assert poll.fetch_new_messages() == []
+        results.append(poll.commit_cursor([]))
+    assert [r.cursor for r in results] == [0, 0, 1, 1]
+    assert [r.dead_uids for r in results] == [(), (), (1,), ()]
+
+
+def test_prestart_persist_failure_survives_restart_but_not_epoch_change(tmp_path, account, fake):
+    path = tmp_path / "state.json"
+    state = StateManager(path)
+    fake.uidvalidity = 7
+    fake.set_messages(_messages([1], start=START - timedelta(hours=1)))
+    first = ResilientIMAP(account, state, START, first_run_bootstrap=True)
+    assert _uids(first.fetch_new_messages()) == [1]
+    assert first.commit_cursor([]).cursor == 0
+    state.save()
+    retry = ResilientIMAP(account, StateManager(path), START + timedelta(days=3))
+    assert _uids(retry.fetch_new_messages()) == [1]
+    assert retry.commit_cursor([]).cursor == 0
+    fake.uidvalidity = 8
+    assert retry.fetch_new_messages() == []
+    assert retry.commit_cursor([]).cursor == 1

@@ -262,6 +262,7 @@ def run_startup_mail_account_healthcheck(
     send_telegram_func: Callable[[TelegramPayload], DeliveryResult],
     *,
     return_outcome: bool = False,
+    defer_alerts: bool = False,
 ) -> List[AccountConfig] | StartupMailHealthcheckOutcome:
     logger = logging.getLogger("mailbot")
     observability = observability_logger.get_logger("mailbot")
@@ -301,6 +302,12 @@ def run_startup_mail_account_healthcheck(
         "mail_account_startup_blocked",
         failed=[asdict(result) for result in failed],
     )
+
+    if defer_alerts:
+        # The worker owns retry scheduling and delivery acknowledgements. The
+        # standalone check below retains its immediate warning and filtered list.
+        system_health.update_component("Mail", len(failed) < len(config.accounts))
+        return StartupMailHealthcheckOutcome(list(config.accounts), results)
 
     chat_id = config.general.admin_chat_id
     if not chat_id and config.accounts:

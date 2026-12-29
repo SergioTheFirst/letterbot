@@ -812,3 +812,117 @@ def test_stage_tg_respects_persisted_ui_locale_for_subsequent_notifications(
 
     _cleanup_pipeline(email_id_en)
     _cleanup_pipeline(email_id_ru)
+
+
+def _reminder_case(tmp_path):
+    from mailbot_v26.tests.test_telegram_chat_scoping import _snooze_storage
+
+    config = _make_config(tmp_path)
+    storage, email_id = _snooze_storage(tmp_path, account_email=config.accounts[0].login)
+    storage.mark_telegram_delivered(email_id)
+    return config, storage, email_id
+
+
+@pytest.mark.parametrize("use_max", [False, True])
+def test_snooze_lost_reply_survives_restart(monkeypatch, tmp_path, use_max):
+    from mailbot_v26 import start
+    from mailbot_v26.max_config import MaxDelivery
+    from mailbot_v26.worker import max_sender
+
+    config, storage, _ = _reminder_case(tmp_path)
+    calls = []
+
+    def lose_reply(*args):
+        calls.append(len(args))
+        return DeliveryResult(False, False, maybe_delivered=True)
+
+    if use_max:
+        target = MaxDelivery("fake-token", "user_id", "42")
+        config.keys.max_delivery = target
+        config.accounts[0].telegram_chat_id = target.scope
+    monkeypatch.setattr(max_sender, "send_max", lose_reply)
+    monkeypatch.setattr(start, "send_telegram", lose_reply)
+    start._process_due_snoozes(storage=storage, config=config)
+    storage.close()
+    storage = Storage(tmp_path / "mailbot.sqlite")
+    try:
+        start._process_due_snoozes(storage=storage, config=config)
+        assert calls == [2 if use_max else 1]
+        assert storage.conn.execute(
+            "SELECT status, delivered_at FROM telegram_snooze"
+        ).fetchone() == ("unknown", None)
+        assert storage.conn.execute(
+            "SELECT COUNT(*) FROM telegram_delivery_log WHERE kind='snooze'"
+        ).fetchone()[0] == 1
+    finally:
+        storage.close()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_snooze_proof_is_independent_of_email_delivery(tmp_path, monkeypatch, legacy, confirmed):
+    from mailbot_v26 import start
+
+    config, storage, email_id = _reminder_case(tmp_path)
+    try:
+        snooze_id, due = storage.conn.execute("SELECT id, deliver_at_utc FROM telegram_snooze").fetchone()
+        key = f"snooze:email:{email_id}:{due}" if legacy else f"snooze:{snooze_id}"
+        assert storage.reserve_telegram_delivery(
+            delivery_key=key, email_id=email_id, account_id="acc-1", chat_id="chat", kind="snooze"
+        ) == "reserved"
+        if confirmed:
+            storage.finalize_telegram_delivery(delivery_key=key, telegram_message_id="m1")
+        monkeypatch.setattr(start, "send_telegram", lambda payload: pytest.fail("duplicate"))
+        start._process_due_snoozes(storage=storage, config=config)
+        assert storage.conn.execute("SELECT status FROM telegram_snooze").fetchone()[0] == (
+            "delivered" if confirmed else "unknown"
+        )
+    finally:
+        storage.close()
+
+
+def test_snooze_requires_reservation(tmp_path, monkeypatch):
+    from mailbot_v26 import start
+
+    config, storage, _ = _reminder_case(tmp_path)
+    try:
+        monkeypatch.setattr(storage, "reserve_telegram_delivery", lambda **kw: "unavailable")
+        monkeypatch.setattr(start, "send_telegram", lambda payload: pytest.fail("no reservation"))
+        start._process_due_snoozes(storage=storage, config=config)
+        assert storage.conn.execute("SELECT status FROM telegram_snooze").fetchone() == ("pending",)
+    finally:
+        storage.close()
+
+
+def test_two_reminders_retry_independently_when_rate_limited(tmp_path, monkeypatch):
+    from mailbot_v26 import start
+
+    config, storage, email_id = _reminder_case(tmp_path)
+    try:
+        with storage.conn:
+            storage.conn.execute(
+                "INSERT INTO telegram_snooze (email_id, deliver_at_utc, created_at, updated_at) "
+                "VALUES (?, '2020-01-01T00:00:00+00:00', datetime('now'), datetime('now'))",
+                (email_id,),
+            )
+        outcomes = iter([
+            DeliveryResult(False, True, retry_after=300),
+            DeliveryResult(False, True, retry_after=300),
+            DeliveryResult(True, False, message_id=55),
+            DeliveryResult(True, False, message_id=56),
+        ])
+        monkeypatch.setattr(start, "send_telegram", lambda payload: next(outcomes))
+        now = datetime.now(timezone.utc)
+        start._process_due_snoozes(storage=storage, config=config)
+        rows = storage.conn.execute("SELECT deliver_at_utc FROM telegram_snooze WHERE attempts=1").fetchall()
+        assert len(rows) == 2
+        assert all(datetime.fromisoformat(r[0]) >= now + timedelta(seconds=300) for r in rows)
+        assert storage.conn.execute("SELECT COUNT(*) FROM telegram_delivery_log").fetchone()[0] == 0
+        with storage.conn:
+            storage.conn.execute("UPDATE telegram_snooze SET deliver_at_utc='2020-01-01T00:00:0' || id")
+        start._process_due_snoozes(storage=storage, config=config)
+        assert storage.conn.execute(
+            "SELECT COUNT(*) FROM telegram_snooze WHERE status='delivered'"
+        ).fetchone()[0] == 2
+    finally:
+        storage.close()

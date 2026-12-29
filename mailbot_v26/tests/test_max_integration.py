@@ -10,6 +10,8 @@ import pytest
 from mailbot_v26 import start
 from mailbot_v26.config_loader import load_config, validate_telegram_contract
 from mailbot_v26.max_config import MaxDelivery
+from mailbot_v26.events.contract import EventType
+from mailbot_v26.system_health import system_health
 from mailbot_v26.pipeline import processor
 from mailbot_v26.tests import test_delivery_invariants as deliveries
 from mailbot_v26.tests import test_settings_editor_api as editor
@@ -203,9 +205,77 @@ def test_max_in_queue_never_reposts_or_falls_back_to_telegram(
     start._process_queue(storage, config, worker, flags)
     assert calls == ([None, "mid.1"] if premium and not unknown else [None])
     assert telegram.calls == 0
+    kind = EventType.TELEGRAM_FAILED if unknown else EventType.TELEGRAM_DELIVERED
+    assert any(e.event_type == kind and e.payload.get("channel") == "MAX" for e in events.contract)
+    assert system_health.component_state("MAX") == ("degraded" if unknown else "ok")
+    assert system_health.component_state("Telegram") != "degraded"
     status, _, delivered = deliveries._email_row(storage, email_id)
     if unknown:
         assert status == "DELIVERY_UNKNOWN"
     else:
         assert delivered
     assert not deliveries._queue_rows(storage)
+
+
+@pytest.mark.parametrize("fields, ready", [
+    ("", True), ("port=993", True), ("use_ssl=true", True),
+    ("port=0", False), ("port=not-a-port", False), ("use_ssl=maybe", False),
+])
+def test_dashboard_and_launcher_share_imap_defaults(tmp_path, fields, ready):
+    values = MAILBOX.replace("port=993\nuse_ssl=true", fields)
+    values += "[delivery.max]\nenabled=true\nbot_token=fake\ntarget_id=42\n"
+    folder = editor._config(tmp_path, accounts=values)
+    with editor._app(tmp_path, folder).test_client() as client:
+        status = client.get("/api/accounts/status").get_json()
+        assert status["startup_blocked"] is (not ready)
+    assert dashboard_setup._ready(folder) is ready
+    assert start._run_startup_preflight(folder)[0] is ready
+
+
+def test_return_to_telegram_repairs_only_selected_mailbox(tmp_path):
+    other = MAILBOX + "telegram_chat_id=CHANGE_ME\n"
+    folder = editor._config(tmp_path, accounts=other + editor.ACCOUNTS)
+    with editor._app(tmp_path, folder).test_client() as client:
+        token = editor._csrf(client)
+
+        def save(**payload):
+            body = {"etag": editor._state(client)["etag"], **payload}
+            return editor._post(client, SAVE, body, token=token).status_code
+
+        assert save(max=MAX) == 200
+        assert save(max={"enabled": False}) == 422
+        assert editor._state(client)["max"]["enabled"]
+        change = {"op": "update", "id": "max", "fields": {"telegram_chat_id": ""}}
+        assert save(max={"enabled": False}, changes=[change]) == 200
+    boxes = {a.account_id: a.telegram_chat_id for a in load_config(folder).accounts}
+    assert boxes == {"max": "-1001234567890", "work_mail": "272250747"}
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+def test_doctor_uses_mailbox_rules_independent_of_language(tmp_path, monkeypatch, locale):
+    from mailbot_v26 import doctor
+
+    monkeypatch.setattr(doctor, "_DOCTOR_LOCALE", locale)
+    source = editor.ACCOUNTS.replace("telegram_chat_id = 272250747\n", "")
+    folder = editor._config(tmp_path, accounts=source)
+    check, boxes = doctor._validate_accounts_ini(folder)
+    assert check.status == "OK"
+    assert [(b["account_id"], b["telegram_chat_id"]) for b in boxes] == [("work_mail", "-1001234567890")]
+    for bad in ("login = ", "password = ", "host = ", "port = 65536", "use_ssl = maybe"):
+        key = bad.split(" =")[0]
+        data = [bad if line.startswith(key + " =") else line for line in source.splitlines()]
+        (folder / "accounts.ini").write_text("\n".join(data), encoding="utf-8")
+        check, _ = doctor._validate_accounts_ini(folder)
+        assert check.status == "FAIL"
+        assert editor.PASSWORD not in check.details
+
+
+def test_temporary_setup_is_distinguishable_from_running_dashboard(tmp_path, monkeypatch):
+    folder = editor._config(tmp_path)
+    app = editor._app(tmp_path, folder)
+    with app.test_client() as client:
+        monkeypatch.setenv("LETTERBOT_SETUP_WEB", "1")
+        assert editor._state(client)["temporary_setup"]
+        assert editor._state(client)["setup_ready"]
+        monkeypatch.delenv("LETTERBOT_SETUP_WEB")
+        assert not editor._state(client)["temporary_setup"]

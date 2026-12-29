@@ -6,6 +6,8 @@ import json
 import sqlite3
 from datetime import datetime
 
+import pytest
+
 from mailbot_v26 import config_loader
 from mailbot_v26.account_identity import normalize_login
 from mailbot_v26.events.contract import EventType
@@ -345,3 +347,38 @@ def test_account_scope_from_accounts_ini_holds_both_login_forms(tmp_path) -> Non
     assert scope is not None
     assert scope.chat_id == "chat-o"
     assert scope.account_emails == [MIXED_CASE, "owner@example.com", ALPHA_SECOND]
+
+
+@pytest.mark.parametrize("weekly", [False, True])
+@pytest.mark.parametrize("merged_chat", ["max:user_id:123", "chat-a"])
+def test_empty_digest_is_rechecked_for_a_new_group(
+    monkeypatch, tmp_path, weekly, merged_chat
+) -> None:
+    from mailbot_v26.storage.runtime_overrides import RuntimeOverrideStore
+    from mailbot_v26.telegram.inbound import write_chat_digest_override
+
+    write_config(tmp_path, monkeypatch, daily=not weekly, weekly=weekly)
+    storage = build_storage(tmp_path)
+    store = RuntimeOverrideStore(storage.knowledge_db.path)
+    write_chat_digest_override(store, "chat-b", False)
+    seed_deferred(storage, BETA)
+    sender = ScriptedSender()
+    tick(_two_chats(tmp_path), storage, sender, MONDAY_DUE)
+    assert sender.chats == []
+
+    # The primary mailbox still has no content, but its group now includes BETA.
+    config = bot_config(
+        tmp_path, [account(ALPHA, merged_chat), account(BETA, merged_chat)]
+    )
+    tick(config, storage, sender, MONDAY_DUE)
+    tick(config, storage, sender, MONDAY_DUE)
+    assert sender.chats == [merged_chat]
+
+
+def test_empty_digest_identity_includes_route_but_not_order() -> None:
+    from mailbot_v26.pipeline.digest_scheduler import _empty_digest_key as key
+
+    original = key("daily", "chat-a", [ALPHA, BETA])
+    assert original == key("daily", "chat-a", [BETA, ALPHA.upper()])
+    assert original != key("daily", "max:user_id:123", [ALPHA, BETA])
+    assert original != key("weekly", "chat-a", [ALPHA, BETA])

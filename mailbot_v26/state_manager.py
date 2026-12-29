@@ -209,6 +209,8 @@ class StateManager:
             account = self._state.accounts.setdefault(key, AccountState())
             account.last_uid = 0
             account.last_check_time = None
+            self._state.uid_attempts.pop(key, None)
+            self._state.resync_epoch.pop(key, None)
             self._mark_dirty()
 
     def get_uidvalidity(self, login: str) -> Optional[int]:
@@ -259,11 +261,12 @@ class StateManager:
             account.last_error = error
             self._mark_dirty()
 
-    def get_uid_attempts(self, login: str) -> Dict[int, int]:
-        """UID -> failed fetch/persist attempts for UIDs above the cursor."""
+    def get_uid_attempts(self, login: str, *, include_carried: bool = False) -> Dict[int, int]:
+        """Failed attempts by UID. A zero marks selected but not yet fetched mail."""
         key = normalize_login(login)
         with self._lock:
-            return dict(self._state.uid_attempts.get(key, {}))
+            entries = self._state.uid_attempts.get(key, {})
+            return {uid: n for uid, n in entries.items() if include_carried or n > 0}
 
     def set_uid_attempts(self, login: str, attempts: Mapping[int, int]) -> None:
         key = normalize_login(login)

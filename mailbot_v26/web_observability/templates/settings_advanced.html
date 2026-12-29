@@ -1,0 +1,38 @@
+<section class="card settings-section settings-web" data-web-card hidden aria-labelledby="settings-web-title" data-testid="settings-web">
+  <h2 id="settings-web-title">{{ st('editor.web_title') }}</h2>
+  <p data-web-password-state></p>
+  <form class="settings-form" data-web-password-form novalidate autocomplete="off">
+    <div class="settings-field" data-current-password-field hidden>
+      <label for="sw-current">{{ st('editor.web_current_password') }}</label>
+      <input id="sw-current" name="current_password" type="password" maxlength="256" autocomplete="current-password">
+    </div>
+    <div class="settings-field">
+      <label for="sw-new">{{ st('editor.web_new_password') }}</label>
+      <input id="sw-new" name="new_password" type="password" minlength="10" maxlength="256" autocomplete="new-password" aria-describedby="sw-new-hint">
+      <p class="hint" id="sw-new-hint">{{ st('editor.web_password_hint') }}</p>
+    </div>
+    <div class="settings-actions">
+      <button type="submit">{{ st('editor.web_save_password') }}</button>
+    </div>
+    <p class="settings-message" role="status" aria-live="polite" data-form-message></p>
+  </form>
+  <div class="settings-lan">
+    <p data-lan-state></p>
+    <p class="hint">{{ st('editor.web_lan_hint') }}</p>
+    <div class="settings-actions">
+      <button type="button" class="ghost" data-action="lan-toggle" hidden></button>
+    </div>
+    <p class="settings-message" role="status" aria-live="polite" data-lan-message></p>
+  </div>
+</section>
+
+<section class="card settings-section settings-setup" id="settings-setup" data-setup-card aria-labelledby="settings-setup-title" data-testid="settings-setup">
+  <h2 id="settings-setup-title">{{ st('editor.setup_title') }}</h2>
+  <p data-setup-state>{{ st('editor.loading') }}</p>
+  <p class="hint">{{ st('editor.setup_hint') }}</p>
+  <div class="settings-actions">
+    <button type="button" data-action="init-config" hidden>{{ st('editor.setup_init') }}</button>
+    <button type="button" data-action="migrate-config" hidden>{{ st('editor.setup_migrate') }}</button>
+  </div>
+  <p class="settings-message" role="status" aria-live="polite" data-setup-message></p>
+</section>
