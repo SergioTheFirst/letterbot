@@ -38,6 +38,7 @@ from mailbot_v26.telegram_utils import (
     telegram_text_units,
 )
 from mailbot_v26.ui.i18n import DEFAULT_LOCALE
+from mailbot_v26.worker.notifications import select_sender
 from mailbot_v26.worker.telegram_sender import (
     DeliveryResult,
     send_telegram,
@@ -759,7 +760,8 @@ def stage_tg(ctx: PipelineContext) -> DeliveryResult:
             locale=locale,
         ),
     )
-    result = send_telegram(payload)
+    sender = select_sender(getattr(_PIPELINE_CONFIG.keys, "max_delivery", None), send_telegram)
+    result = sender(payload)
     if should_retry_minimal_payload(result):
         # Telegram refused the full text (not shown): one minimal push under the
         # caller's delivery reservation; a second refusal settles as failed.
@@ -772,7 +774,7 @@ def stage_tg(ctx: PipelineContext) -> DeliveryResult:
             metadata=dict(payload.metadata),
             reply_markup=payload.reply_markup,
         )
-        result = send_telegram(minimal_payload)
+        result = sender(minimal_payload)
         logger.warning(
             "telegram_minimal_retry_after_reject email_id=%s rejected_status_code=%s "
             "retry_delivered=%s retry_status_code=%s",

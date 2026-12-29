@@ -305,7 +305,8 @@ def _remove_section(doc: _Doc, edit: RemoveSection) -> _Doc:
 
 
 def _check_edit(edit: Edit) -> None:
-    _check_name(edit.section)
+    if edit.section != "delivery.max":  # reserved, outside the mailbox namespace
+        _check_name(edit.section)
     if isinstance(edit, SetValue):
         _check_name(edit.key)
         _check_value(edit.value)

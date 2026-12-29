@@ -7,8 +7,8 @@
 3. On first launch, LetterBot.ru bootstraps config files in the repository root:
    - `settings.ini`
    - `accounts.ini`
-4. Fill required values in `accounts.ini` (`bot_token`, `chat_id`, IMAP account fields).
-5. Run `letterbot.bat` again.
+4. The local Settings page opens automatically. Choose MAX or Telegram. To use MAX, paste a bot token, follow the bot link, find your user ID and check a test message before enabling delivery for all mailboxes.
+5. Add your IMAP mailbox. Saving a ready configuration starts the worker.
 6. Web UI is available at `http://127.0.0.1:8787/` when enabled.
 
 ### 2) Desktop bundle (installer)
@@ -31,7 +31,7 @@ Steps:
 1. Close Letterbot if it is running, then run `Letterbot-Setup.exe`.
 2. Wait until it installs the app into `%LOCALAPPDATA%\Letterbot`.
 3. Let the installer launch `run.bat`.
-4. Fill `mailbot_v26\config\accounts.ini`.
+4. In builds with MAX support, use the local Settings page to choose MAX or Telegram and add a mailbox. Older builds use `mailbot_v26\config\accounts.ini`.
 5. Run `%LOCALAPPDATA%\Letterbot\run.bat` again if needed.
 
 ### 3) Windows SmartScreen

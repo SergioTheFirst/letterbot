@@ -40,6 +40,8 @@ from mailbot_v26.pipeline.telegram_payload import TelegramPayload
 from mailbot_v26.telegram_utils import telegram_safe
 from mailbot_v26.ui.i18n import DEFAULT_LOCALE, get_locale
 from mailbot_v26.version import __version__
+from mailbot_v26.max_config import MAX_SECTION, active_max
+from mailbot_v26.worker import max_sender
 from mailbot_v26.worker.telegram_sender import (
     DeliveryResult,
     ping_telegram,
@@ -148,6 +150,10 @@ def run_doctor(config_dir: Path | None = None) -> DoctorReport:
     report_text = _format_report(entries, base_dir)
     print(report_text)
 
+    if config_data.get("max_delivery"):
+        # Doctor reports include local paths. Do not forward them to a shared chat.
+        return DoctorReport(entries=entries, telegram_sent=False, telegram_error=None)
+
     telegram_sent, telegram_error = _send_report_to_telegram(
         report_text,
         config_data.get("telegram_bot_token"),
@@ -223,8 +229,18 @@ def run_doctor_checks(
     storage_entry = _check_sqlite(config_data.get("db_path"))
     entries.append(storage_entry)
 
-    telegram_entry = _check_telegram(config_data.get("telegram_bot_token"))
-    entries.append(telegram_entry)
+    destination = config_data.get("max_delivery")
+    if destination:
+        if destination.error:
+            entries.append(DoctorEntry("MAX", "FAIL", destination.error))
+        else:
+            try:
+                max_sender.bot_username(destination.token)
+                entries.append(DoctorEntry("MAX", "OK", "OK"))
+            except max_sender.MaxError as exc:
+                entries.append(DoctorEntry("MAX", "WARN", exc.code))
+    else:
+        entries.append(_check_telegram(config_data.get("telegram_bot_token")))
 
     entries.extend(_check_llm(base_dir))
 
@@ -357,10 +373,11 @@ def _check_config_files(base_dir: Path) -> tuple[list[DoctorEntry], dict[str, ob
 
     try:
         keys = load_keys_config(base_dir)
+        data["max_delivery"] = getattr(keys, "max_delivery", None)
         token = keys.telegram_bot_token
         if resolved.two_file_mode:
             details = _ui_text(en="loaded", ru="загружен")
-            if not token and resolved.keys_path.exists():
+            if not data["max_delivery"] and not token and resolved.keys_path.exists():
                 legacy_keys = read_user_ini_with_defaults(
                     resolved.keys_path,
                     logger=logger,
@@ -479,7 +496,12 @@ def _validate_accounts_ini(
     issues: list[str] = []
     has_critical = False
 
+    destination = active_max(parser)
     for section_name in parser.sections():
+        if section_name == MAX_SECTION or (
+            destination and section_name in {"telegram", "cloudflare", "gigachat", "llm"}
+        ):
+            continue
         if not ACCOUNT_ID_PATTERN.fullmatch(section_name):
             issues.append(
                 _ui_text(
@@ -534,7 +556,7 @@ def _validate_accounts_ini(
                 _ui_text(en="invalid use_ssl", ru="некорректный use_ssl")
             )
 
-        if not chat_id:
+        if not chat_id and not destination:
             raw_account_issues.append("нет telegram_chat_id")
             display_account_issues.append(
                 _ui_text(

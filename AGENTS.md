@@ -7,6 +7,7 @@ Codex MUST:
 - keep diffs small and targeted;
 - prefer deterministic logic over heuristic/LLM dependency;
 - update CONTINUITY.md whenever state materially changes (Done/Now/Next).
+- After completing and verifying requested changes, commit the task files, merge into main, push to GitHub and verify the remote main revision. Preserve unrelated changes.
 
 If any instruction here conflicts with CONSTITUTION.md, CONSTITUTION.md wins.
 

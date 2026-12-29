@@ -303,3 +303,14 @@
 .settings-lan p {
   margin: 0 0 8px;
 }
+
+.settings-max-target summary {
+  margin: 12px 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+[data-max-link] {
+  font-weight: 600;
+  text-decoration: underline;
+}

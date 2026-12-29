@@ -20,7 +20,7 @@ _EN: dict[str, str] = {
     "accounts.title": "Mail accounts",
     "accounts.read_only": (
         "Mailbox status and settings. Changes are saved to accounts.ini with a "
-        "backup; restart Letterbot to apply them."
+        "backup. Choose MAX or Telegram below."
     ),
     "accounts.file_label": "Settings file",
     "accounts.updated": "Updated at {time}",
@@ -230,7 +230,9 @@ _EN: dict[str, str] = {
         "Fill in login, password (an app password for Gmail, Yandex and Mail.ru), "
         "host, port = 993 and use_ssl = true."
     ),
-    "card.first_run.step4": "Under [telegram], set bot_token and a chat id.",
+    "card.first_run.step4": (
+        "Choose MAX on this page or enter the Telegram token and chat ID as shown below."
+    ),
     "card.first_run.step5": "Save the file as UTF-8 and restart Letterbot.",
     "card.encoding.title": "Save accounts.ini as UTF-8",
     "card.encoding.intro": (
@@ -306,6 +308,66 @@ _EN: dict[str, str] = {
         "Telegram chat id: a number like 272250747, or -100… for groups."
     ),
     # Telegram test message (plain text, sent only on "Send test message")
+    # MAX delivery and recipient pairing
+    "accounts.max.title": "MAX notifications",
+    "accounts.max.target": "Recipient",
+    "accounts.max.token": "Bot token",
+    "accounts.max.active": "MAX · all mailboxes",
+    "accounts.max.column": "Channel",
+    "max.test_message": "Letterbot test. MAX notifications can reach this chat.",
+    "issue.max_token": "Enter a valid MAX bot token.",
+    "issue.max_target": "Link your account or enter a numeric MAX ID.",
+    "issue.max_telegram": "Set up the Telegram bot and chats before switching back.",
+    "editor.max": "MAX",
+    "editor.max_on": "MAX enabled",
+    "editor.max_intro": (
+        "All mailboxes will send notifications to one MAX chat. Telegram delivery will stop. "
+        "Your Telegram settings will be kept."
+    ),
+    "editor.max_token_link": "Get a token in MAX for Business",
+    "editor.max_token_hint": "Choose Chatbots, then open your bot’s settings.",
+    "editor.max_connect": "Get a personal link",
+    "editor.max_link": "Open bot in MAX",
+    "editor.max_hint": (
+        "Press Start in MAX and return here within 10 minutes. Select Find me. Keep this link "
+        "private."
+    ),
+    "editor.max_lookup": "Find me",
+    "editor.max_manual": "Enter a user, group or channel ID manually",
+    "editor.max_user": "Private chat",
+    "editor.max_chat": "Group or channel",
+    "editor.max_id": "MAX ID",
+    "editor.max_id_hint": (
+        "Enter the full ID, including any minus sign. The bot needs permission to post in this "
+        "chat."
+    ),
+    "editor.max_found": (
+        "Recipient found. Send a test and check which chat receives it before saving."
+    ),
+    "editor.max_send": "Send test",
+    "editor.max_sent": "Test sent. Check MAX before saving.",
+    "editor.max_enable": "Enable MAX",
+    "editor.max_disable": "Switch to Telegram",
+    "editor.max_confirm": "Switch all mailboxes back to their Telegram chats?",
+    "editor.max_saved": "Saved at {time}. Letterbot will switch on its next mail check.",
+    "editor.max_auth": "MAX rejected the token. Copy it again from the bot settings.",
+    "editor.max_network": "Could not reach MAX. Check the internet connection.",
+    "editor.max_tls": (
+        "Could not verify the MAX certificate. Check the trusted root certificates on this "
+        "computer."
+    ),
+    "editor.max_pending": "Open the personal link and press Start in MAX. Then try Find me again.",
+    "editor.max_webhook": (
+        "This bot sends updates to another service. Enter the recipient ID manually."
+    ),
+    "editor.max_rate": "MAX is limiting requests. Wait a moment and try again.",
+    "editor.max_api": (
+        "MAX rejected the request. Check the bot and its permissions or enter an ID manually."
+    ),
+    "editor.max_target": "Check the numeric ID. Open the bot in MAX or give it access to the chat.",
+    "editor.max_token": "Enter the MAX bot token first.",
+    "editor.max_expired": "Get a fresh personal link and open it in MAX.",
+    "editor.max_unknown": "Delivery is unconfirmed. Check MAX before sending another test.",
     "telegram.test_message": (
         "Letterbot test message: notifications will arrive in this chat."
     ),
@@ -516,7 +578,7 @@ _RU: dict[str, str] = {
     "accounts.title": "Почтовые ящики",
     "accounts.read_only": (
         "Состояние и настройки ящиков. Изменения сохраняются в accounts.ini с "
-        "резервной копией; чтобы они вступили в силу, перезапустите Letterbot."
+        "резервной копией. Ниже можно выбрать MAX или Telegram."
     ),
     "accounts.file_label": "Файл настроек",
     "accounts.updated": "Обновлено в {time}",
@@ -729,7 +791,9 @@ _RU: dict[str, str] = {
         "Заполните login, password (для Gmail, Яндекса и Mail.ru — пароль "
         "приложения), host, port = 993 и use_ssl = true."
     ),
-    "card.first_run.step4": "В разделе [telegram] укажите bot_token и ID чата.",
+    "card.first_run.step4": (
+        "Выберите MAX на этой странице или укажите токен и ID чата Telegram по примеру ниже."
+    ),
     "card.first_run.step5": "Сохраните файл в UTF-8 и перезапустите Letterbot.",
     "card.encoding.title": "Сохраните accounts.ini в UTF-8",
     "card.encoding.intro": (
@@ -804,6 +868,63 @@ _RU: dict[str, str] = {
     "card.generic.step4": "Сохраните accounts.ini в UTF-8.",
     "card.generic.step5": "ID чата Telegram: число вида 272250747 или -100… для групп.",
     # Telegram test message (plain text, sent only on "Send test message")
+    # MAX delivery and recipient pairing
+    "accounts.max.title": "Уведомления в MAX",
+    "accounts.max.target": "Получатель",
+    "accounts.max.token": "Токен бота",
+    "accounts.max.active": "MAX · все ящики",
+    "accounts.max.column": "Канал",
+    "max.test_message": "Проверка Letterbot. Уведомления MAX доходят до этого чата.",
+    "issue.max_token": "Введите действующий токен бота MAX.",
+    "issue.max_target": "Привяжите свой аккаунт или введите числовой ID в MAX.",
+    "issue.max_telegram": "Перед переключением настройте бота и чаты Telegram.",
+    "editor.max": "MAX",
+    "editor.max_on": "MAX включён",
+    "editor.max_intro": (
+        "Уведомления со всех ящиков пойдут в один чат MAX. Доставка в Telegram остановится. "
+        "Настройки Telegram сохранятся."
+    ),
+    "editor.max_token_link": "Получить токен в MAX для бизнеса",
+    "editor.max_token_hint": "Выберите «Чат-боты» и откройте настройки своего бота.",
+    "editor.max_connect": "Получить личную ссылку",
+    "editor.max_link": "Открыть бота в MAX",
+    "editor.max_hint": (
+        "Нажмите «Начать» в MAX. В течение 10 минут вернитесь сюда и нажмите «Найти меня». Не "
+        "пересылайте ссылку."
+    ),
+    "editor.max_lookup": "Найти меня",
+    "editor.max_manual": "Ввести ID пользователя, группы или канала вручную",
+    "editor.max_user": "Личный чат",
+    "editor.max_chat": "Группа или канал",
+    "editor.max_id": "ID в MAX",
+    "editor.max_id_hint": (
+        "Скопируйте ID целиком, включая знак минус. У бота должно быть право писать в этот чат."
+    ),
+    "editor.max_found": "Получатель найден. Отправьте тест и проверьте, в какой чат он пришёл.",
+    "editor.max_send": "Отправить тест",
+    "editor.max_sent": "Тест отправлен. Перед сохранением проверьте чат в MAX.",
+    "editor.max_enable": "Включить MAX",
+    "editor.max_disable": "Вернуться в Telegram",
+    "editor.max_confirm": "Переключить все ящики обратно на их чаты Telegram?",
+    "editor.max_saved": (
+        "Сохранено в {time}. Letterbot переключит канал при следующей проверке почты."
+    ),
+    "editor.max_auth": "MAX отклонил токен. Скопируйте его ещё раз из настроек бота.",
+    "editor.max_network": "Нет связи с MAX. Проверьте подключение к интернету.",
+    "editor.max_tls": (
+        "Не удалось проверить сертификат MAX. Проверьте доверенные корневые сертификаты на этом "
+        "компьютере."
+    ),
+    "editor.max_pending": (
+        "Откройте личную ссылку и нажмите «Начать» в MAX. Затем ещё раз нажмите «Найти меня»."
+    ),
+    "editor.max_webhook": "Бот уже передаёт события другому сервису. Введите ID получателя вручную.",
+    "editor.max_rate": "MAX ограничил частоту запросов. Подождите и повторите попытку.",
+    "editor.max_api": "Проверьте настройки бота и его права или укажите ID вручную.",
+    "editor.max_target": "Проверьте числовой ID. Запустите бота в MAX или дайте ему доступ к чату.",
+    "editor.max_token": "Сначала введите токен бота MAX.",
+    "editor.max_expired": "Получите новую личную ссылку и откройте её в MAX.",
+    "editor.max_unknown": "Доставка не подтверждена. Проверьте MAX перед повторной отправкой.",
     "telegram.test_message": (
         "Тестовое сообщение Letterbot: уведомления будут приходить в этот чат."
     ),

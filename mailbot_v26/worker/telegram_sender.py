@@ -58,7 +58,7 @@ class DeliveryResult:
     error: str | None = None
     mode: str = "html"
     retry_count: int = 0
-    message_id: int | None = None
+    message_id: int | str | None = None
     status_code: int | None = None
     retry_after: float | None = None
     # Telegram may have shown the message (request sent, reply lost): never resend.
@@ -300,7 +300,7 @@ def should_retry_minimal_payload(result: DeliveryResult) -> bool:
     """
     if result.delivered or result.maybe_delivered or result.retryable:
         return False
-    if result.status_code != 400 or result.mode == "plain_salvage":
+    if result.status_code != 400 or result.mode in ("plain_salvage", "max"):
         return False
     error_text = (result.error or "").lower()
     return "chat not found" not in error_text and not _looks_like_parse_error(

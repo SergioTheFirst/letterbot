@@ -184,6 +184,8 @@ from mailbot_v26.storage.runtime_overrides import RuntimeOverrideStore
 from mailbot_v26.system_health import OperationalMode, system_health
 from mailbot_v26.system.orchestrator import SystemOrchestrator, SystemPolicyDecision
 from mailbot_v26.tasks.shadow_actions import ShadowActionEngine
+from mailbot_v26.max_config import MaxDelivery
+from mailbot_v26.worker import max_sender
 from mailbot_v26.worker.telegram_sender import (
     DeliveryResult,
     edit_telegram_message,
@@ -956,7 +958,7 @@ def _apply_delivery_sla(
     minimal_payload: TelegramPayload,
     final_payload: TelegramPayload,
     send_func: Callable[[TelegramPayload], DeliveryResult],
-    edit_func: Callable[[int, TelegramPayload], bool] | None,
+    edit_func: Callable[[int | str, TelegramPayload], bool] | None,
     on_edit_failure: Callable[[str], None] | None,
     force_minimal_then_edit: bool = False,
     monotonic: Callable[[], float] = time.monotonic,
@@ -7966,6 +7968,7 @@ def process_message(
     in_reply_to: str | None = None,
     references: str | None = None,
     delivery_guard: Any = None,
+    max_delivery: MaxDelivery | None = None,
 ) -> None:
     """
     delivery_guard: optional pipeline.delivery_guard.EmailDeliveryGuard; when
@@ -9558,7 +9561,11 @@ def process_message(
                 payload={"reason": reason, "chat_id": telegram_chat_id},
             )
 
-        def _edit_payload(message_id: int, final_payload: TelegramPayload) -> bool:
+        def _edit_payload(message_id: int | str, final_payload: TelegramPayload) -> bool:
+            if max_delivery is not None:
+                return max_sender.send_max(
+                    max_delivery, final_payload.html_text, message_id=str(message_id)
+                ).delivered
             bot_token = str(
                 payload.metadata.get("bot_token")
                 or minimal_payload.metadata.get("bot_token")
@@ -9583,7 +9590,9 @@ def process_message(
                 if blocked is not None:
                     return blocked
             sent = _coerce_delivery_result(
-                enqueue_tg(email_id=message_id, payload=message_payload),
+                max_sender.send_max(max_delivery, message_payload.html_text)
+                if max_delivery is not None
+                else enqueue_tg(email_id=message_id, payload=message_payload),
                 email_id=message_id,
             )
             if delivery_guard is not None:

@@ -1,8 +1,8 @@
 # LetterBot
 
-> **[EN]** A local email assistant that turns your inbox into one clear Telegram signal per email — no cloud, no subscription, no data leaving your machine.
+> **[EN]** A local email assistant that sends one notification per email to Telegram or MAX. The selected messenger receives the notification text.
 >
-> **[RU]** Локальный ассистент для почты: одно письмо → одно уведомление в Telegram. Без облака, без подписки, данные не покидают ваш компьютер.
+> **[RU]** Локальный почтовый ассистент. На каждое письмо приходит одно уведомление в Telegram или MAX. Выбранный мессенджер получает текст уведомления.
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
@@ -90,6 +90,16 @@ IMAP mailbox
 ```
 
 Everything runs locally. No relay servers.
+
+### Connect MAX from the dashboard
+
+Open [Mail accounts](http://127.0.0.1:8787/accounts#settings-editor-title) and select **MAX**. On first launch from source, run `letterbot.bat` to open this page. Set up MAX before adding the first mailbox.
+
+1. [Create a MAX bot](https://dev.max.ru/docs/chatbots/bots-create/create) and paste its token from [MAX for Business](https://business.max.ru/).
+2. Open the link the dashboard creates, start the bot in MAX and return to the dashboard to find your user ID. The link expires after ten minutes. Use a dedicated bot for pairing. If you use a webhook, enter the recipient ID manually.
+3. Send a test, check **where it arrived**, then enable MAX. For a group, grant the bot write access and choose the chat ID manually.
+
+**All mailboxes share this destination**, including summaries and mail alerts. The bot sends text only. Telegram buttons and commands stay in Telegram. Saved Telegram routes are retained for switching back. A running INI worker picks up a route change at the next polling cycle. On first launch the worker starts automatically once the channel and mailbox are configured.
 
 ### Quick Start (Windows — no Python required)
 
@@ -309,6 +319,18 @@ DELIVER →  одно Telegram-сообщение  ←──  коррекции
 ```
 
 Всё работает локально. Никаких промежуточных серверов.
+
+### Как подключить MAX
+
+Откройте [Почтовые ящики](http://127.0.0.1:8787/accounts#settings-editor-title) и нажмите **MAX**. При первом запуске из исходников эту страницу откроет `letterbot.bat`. Сначала подключите MAX, затем добавьте почтовый ящик.
+
+1. [Создайте бота MAX](https://dev.max.ru/docs/chatbots/bots-create/create). Скопируйте токен из [MAX для бизнеса](https://business.max.ru/) в поле настроек бота.
+2. Откройте ссылку из дашборда, запустите бота в MAX и вернитесь в дашборд. Нажмите «Найти меня». Ссылка действует 10 минут. Для автоматического поиска нужен отдельный бот. Если у бота уже есть Webhook, введите ID вручную.
+3. Отправьте тест и проверьте, **в какой чат он пришёл**. Включите MAX. Для группы дайте боту право писать и укажите ID чата вручную.
+
+**В один чат пойдут уведомления всех ящиков**, включая сводки и предупреждения о работе почты. Участники группы увидят текст уведомлений. Кнопки и команды Telegram доступны только в Telegram. Прежние настройки Telegram сохраняются. При смене канала работающий обработчик применит его на следующем цикле проверки почты. При первом запуске обработчик стартует автоматически, когда настроены канал и ящик.
+
+Если проверка сообщает об ошибке сертификата, проверьте доверенные сертификаты Windows по [инструкции MAX](https://dev.max.ru/docs-api). Проверка TLS остаётся включённой.
 
 ### Быстрый старт (Windows — Python не нужен)
 
