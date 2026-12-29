@@ -79,7 +79,7 @@ class EmailDeliveryGuard:
         self._outcome = "none"
         self._error: str | None = None
         self._retry_after: float | None = None
-        self._message_id: int | None = None
+        self._message_id: int | str | None = None
 
     @property
     def outcome(self) -> str:
@@ -94,7 +94,7 @@ class EmailDeliveryGuard:
         return self._retry_after
 
     @property
-    def message_id(self) -> int | None:
+    def message_id(self) -> int | str | None:
         return self._message_id
 
     @property

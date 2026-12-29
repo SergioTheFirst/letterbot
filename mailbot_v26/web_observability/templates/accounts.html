@@ -19,6 +19,9 @@
   <section class="card settings-summary">
     <span class="status-pill {{ status.summary.severity }}" data-testid="accounts-summary">{{ status.summary.text }}</span>
     <span class="hint">{{ st('accounts.updated', time=status.generated_clock) }}</span>
+    {% if editor_enabled %}
+    <a class="ghost" href="#settings-editor-title">{{ st('editor.title') }} · MAX / Telegram</a>
+    {% endif %}
     <a class="ghost settings-refresh" href="{{ url_for('accounts') }}">{{ st('accounts.refresh') }}</a>
     {% if status.file.path %}
     <div class="hint settings-file">{{ st('accounts.file_label') }}: <span class="mono">{{ status.file.path }}</span></div>
@@ -55,7 +58,7 @@
             <th scope="col">{{ st('accounts.col.provider') }}</th>
             <th scope="col">{{ st('accounts.col.server') }}</th>
             <th scope="col">{{ st('accounts.col.last_check') }}</th>
-            <th scope="col">{{ st('accounts.col.chat') }}</th>
+            <th scope="col">{{ st('accounts.max.column' if status.max is defined else 'accounts.col.chat') }}</th>
             <th scope="col">{{ st('accounts.col.state') }}</th>
           </tr>
         </thead>
@@ -94,20 +97,21 @@
   {% endif %}
 
   {% if status.file.state == 'ok' %}
-  {% set default_chat = status.telegram.default_chat %}
+  {% set messenger = status.max if status.max is defined else status.telegram %}
+  {% set default_chat = messenger.default_chat %}
   <section class="card settings-section" aria-labelledby="settings-telegram-title">
-    <h2 id="settings-telegram-title">{{ st('accounts.telegram.title') }}</h2>
+    <h2 id="settings-telegram-title">{{ st('accounts.max.title' if status.max is defined else 'accounts.telegram.title') }}</h2>
     <dl class="settings-facts">
       <div>
-        <dt>{{ st('accounts.telegram.token') }}</dt>
-        <dd><span class="status-pill {{ 'success' if status.telegram.token_set else 'danger' }}">{{ status.telegram.token_label }}</span></dd>
+        <dt>{{ st('accounts.max.token' if status.max is defined else 'accounts.telegram.token') }}</dt>
+        <dd><span class="status-pill {{ 'success' if messenger.token_set else 'danger' }}">{{ messenger.token_label }}</span></dd>
       </div>
       <div>
-        <dt>{{ st('accounts.telegram.default_chat') }}</dt>
+        <dt>{{ st('accounts.max.target' if status.max is defined else 'accounts.telegram.default_chat') }}</dt>
         <dd><span class="status-pill {{ {'set': 'success', 'invalid': 'danger'}.get(default_chat.status, 'muted') }}">{{ default_chat.label }}</span></dd>
       </div>
     </dl>
-    {% for hint in status.telegram.hints %}
+    {% for hint in messenger.hints %}
     <p class="hint">{{ hint }}</p>
     {% endfor %}
   </section>

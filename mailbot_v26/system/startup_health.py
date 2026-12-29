@@ -14,6 +14,7 @@ from mailbot_v26.config_loader import BotConfig
 from mailbot_v26.llm import router as llm_router
 from mailbot_v26.system_health import OperationalMode, system_health
 from mailbot_v26.ui.branding import append_watermark
+from mailbot_v26.worker import max_sender
 from mailbot_v26.worker.telegram_sender import ping_telegram
 from mailbot_v26.config.paths import default_config_dir
 
@@ -96,7 +97,7 @@ class StartupHealthChecker:
         system_health.reset()
         components = {item["component"]: item for item in results}
         db_status = components.get("DB", {}).get("status")
-        telegram_status = components.get("Telegram", {}).get("status")
+        telegram_status = (components.get("MAX") or components.get("Telegram", {})).get("status")
         llm_statuses = [
             item.get("status")
             for name, item in components.items()
@@ -164,6 +165,13 @@ class StartupHealthChecker:
         return HealthCheckResult("DB", HealthStatus.OK, str(db_path))
 
     def _check_telegram(self) -> HealthCheckResult:
+        destination = getattr(self._config.keys, "max_delivery", None)
+        if destination:
+            try:
+                max_sender.bot_username(destination.token)
+            except max_sender.MaxError as exc:
+                return HealthCheckResult("MAX", HealthStatus.FAILED, exc.code)
+            return HealthCheckResult("MAX", HealthStatus.OK, "OK")
         token = self._config.keys.telegram_bot_token
         ok, details = ping_telegram(token)
         status = HealthStatus.OK if ok else HealthStatus.FAILED
@@ -296,8 +304,8 @@ class LaunchReportBuilder:
             f"- Immediate TG summaries: {self._get_immediate_summary_mode(llm_delivery_mode)}",
             f"- background queue: {background_queue_mode}",
             "",
-            "Telegram:",
-            self._format_line("Status", index.get("Telegram")),
+            "MAX:" if "MAX" in index else "Telegram:",
+            self._format_line("Status", index.get("MAX") or index.get("Telegram")),
             "",
             "Mail accounts:",
             *mail_lines,

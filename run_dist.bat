@@ -45,8 +45,10 @@ if "%FIRST_RUN%"=="1" (
     )
 )
 
+set "LETTERBOT_SETUP_WEB=1"
 "%EXE_PATH%" config-ready --config-dir "%CONFIG_DIR%" --verbose
 set "CONFIG_READY_RC=%ERRORLEVEL%"
+set "LETTERBOT_SETUP_WEB="
 rem Flow uses goto, not a parenthesized block: ERRORLEVEL read inside a block is
 rem expanded before the command runs, and delayed expansion strips "!" from paths.
 if not "%CONFIG_READY_RC%"=="2" goto :CONFIG_READY_DONE

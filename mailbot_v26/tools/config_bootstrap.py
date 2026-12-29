@@ -8,6 +8,7 @@ from typing import Callable
 from mailbot_v26.config_loader import ACCOUNT_ID_PATTERN, CONFIG_DIR
 from mailbot_v26.config.ini_utils import new_user_ini_parser, read_user_ini_with_defaults
 from mailbot_v26.config.paths import resolve_config_paths
+from mailbot_v26.max_config import MAX_SECTION, active_max
 from mailbot_v26.config_yaml import (
     SUPPORTED_SCHEMA_VERSION,
     ConfigError as YamlConfigError,
@@ -16,7 +17,7 @@ from mailbot_v26.config_yaml import (
     get_schema_version,
 )
 
-SYSTEM_SECTIONS = {"telegram", "cloudflare", "gigachat", "llm"}
+SYSTEM_SECTIONS = {"telegram", "cloudflare", "gigachat", "llm", MAX_SECTION}
 BOOTSTRAP_EXAMPLE_ACCOUNT_ID = "example_account"
 
 
@@ -506,6 +507,11 @@ def config_ready_findings(
     if not has_valid_imap_account:
         critical.append(ConfigFinding("No ready IMAP account found in accounts.ini"))
 
+    destination = active_max(parser)
+    if destination:
+        if destination.error:
+            critical.append(ConfigFinding("Invalid MAX token or recipient. Check Settings > MAX."))
+        return critical, warnings
     telegram_section = parser["telegram"] if parser.has_section("telegram") else None
     if telegram_section is None or _is_placeholder(
         telegram_section.get("bot_token", "")
@@ -571,6 +577,9 @@ def validate_config_findings(base_dir: Path = CONFIG_DIR) -> list[ConfigFinding]
         issues.append(ConfigFinding("accounts.ini has no account sections"))
         return issues
 
+    destination = active_max(parser)
+    if destination and destination.error:
+        issues.append(ConfigFinding("Invalid MAX token or recipient. Check Settings > MAX."))
     has_imap_section = False
     # [telegram] chat_id is the default chat for mailboxes without their own.
     default_chat_id = (
@@ -583,6 +592,8 @@ def validate_config_findings(base_dir: Path = CONFIG_DIR) -> list[ConfigFinding]
         section = parser[section_name]
         lowered = section_name.lower()
 
+        if lowered == MAX_SECTION or (destination and lowered == "telegram"):
+            continue
         if lowered == "telegram":
             if _is_placeholder(section.get("bot_token", "")):
                 issues.append(ConfigFinding("[telegram] bot_token is not configured"))
@@ -647,7 +658,7 @@ def validate_config_findings(base_dir: Path = CONFIG_DIR) -> list[ConfigFinding]
                 messages.append("[{section}] use_ssl must be true/false")
 
         telegram_chat_id = section.get("telegram_chat_id", "").strip()
-        if not telegram_chat_id and _is_placeholder(default_chat_id):
+        if not destination and not telegram_chat_id and _is_placeholder(default_chat_id):
             messages.append(
                 "[{section}] telegram_chat_id is recommended for Telegram delivery"
             )

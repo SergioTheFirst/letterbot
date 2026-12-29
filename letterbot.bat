@@ -60,9 +60,11 @@ if not exist "%CONFIG_DIR%\settings.ini" goto :bootstrap_config
 if not exist "%CONFIG_DIR%\accounts.ini" goto :bootstrap_config
 
 :preflight
+if not "%LETTERBOT_SKIP_PAUSE%"=="1" if not "%LETTERBOT_SKIP_NOTEPAD%"=="1" set "LETTERBOT_SETUP_WEB=1"
 echo [CHECK] config-ready
 "%RUN_PY%" -m mailbot_v26 config-ready --config-dir "%CONFIG_DIR%" --verbose
 if errorlevel 1 goto :error_config_not_ready
+set "LETTERBOT_SETUP_WEB="
 
 echo [CHECK] doctor
 "%RUN_PY%" -m mailbot_v26 doctor --config-dir "%CONFIG_DIR%"
@@ -91,13 +93,13 @@ echo ==========================================
 echo  First run setup
 echo ==========================================
 echo.
-echo  LetterBot.ru created local config files in this folder.
-echo  accounts.ini will open in Notepad now.
-echo  Fill in your mail login, password, host, and Telegram values.
-echo  Save the file, close Notepad, and run letterbot.bat again.
+echo  Set up MAX or Telegram and your mailbox in the dashboard.
 echo.
 "%RUN_PY%" -m mailbot_v26 init-config --config-dir "%CONFIG_DIR%" >>"%BOOT_LOG%" 2>&1
 if errorlevel 1 goto :error_bootstrap_failed
+if not "%LETTERBOT_SKIP_PAUSE%"=="1" if not "%LETTERBOT_SKIP_NOTEPAD%"=="1" goto :preflight
+echo  accounts.ini will open in Notepad now.
+echo  Save the file, close Notepad, and run letterbot.bat again.
 call :open_accounts_ini
 if errorlevel 1 goto :error_bootstrap_failed
 echo.

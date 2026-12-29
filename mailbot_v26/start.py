@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+from dataclasses import replace
 import logging
 import argparse
 import math
@@ -110,6 +111,8 @@ from mailbot_v26.system.startup_health import (
 )
 from mailbot_v26.text.mime_utils import decode_mime_header
 from mailbot_v26.telegram_utils import telegram_safe
+from mailbot_v26.max_config import MAX_SECTION, MaxDelivery, active_max
+from mailbot_v26.worker.notifications import Sender, select_sender
 from mailbot_v26.worker.telegram_sender import send_telegram
 from mailbot_v26.tools.backfill_events import maybe_backfill_events
 from mailbot_v26.version import __version__
@@ -194,7 +197,7 @@ def _run_startup_preflight(config_dir: Path) -> tuple[bool, list[str], list[str]
     imap_sections = [
         section_name
         for section_name in parser.sections()
-        if section_name.lower() not in {"telegram", "cloudflare", "gigachat", "llm"}
+        if section_name.lower() not in {"telegram", "cloudflare", "gigachat", "llm", MAX_SECTION}
     ]
     if not imap_sections:
         critical.append("accounts.ini has no IMAP account sections")
@@ -218,6 +221,12 @@ def _run_startup_preflight(config_dir: Path) -> tuple[bool, list[str], list[str]
             critical.append(
                 f"[{section_name}] missing required fields: {', '.join(missing)}"
             )
+
+    destination = active_max(parser)
+    if destination:
+        if destination.error:
+            critical.append("Invalid MAX token or recipient. Check Settings > MAX.")
+        return not critical, critical, warnings
 
     telegram_section = parser["telegram"] if parser.has_section("telegram") else None
     if telegram_section is None or _looks_like_placeholder(
@@ -440,6 +449,35 @@ def _load_yaml_config_or_defaults(
     return raw_config, config
 
 
+def _sender(config: BotConfig) -> Sender:
+    return select_sender(getattr(config.keys, "max_delivery", None), send_telegram)
+
+
+def _reload_max_route(config_dir: Path, current: BotConfig) -> BotConfig | None:
+    """Apply a MAX switch between cycles, keeping mail, storage and flags stable."""
+    try:
+        keys = load_keys_config(config_dir)
+        if keys.max_delivery == current.keys.max_delivery:
+            return None
+        accounts = load_accounts_config(config_dir)
+        if not accounts or keys != load_keys_config(config_dir):
+            raise ValueError("incomplete configuration")
+        # Never change mailbox credentials or add untested mailboxes on a route
+        # switch. On return to Telegram restore each mailbox's own chat.
+        candidate = replace(current, accounts=accounts, keys=keys)
+        if validate_telegram_contract(candidate, config_dir=config_dir):
+            raise ValueError("invalid destination")
+        routes = {(a.account_id, a.login): a.telegram_chat_id for a in accounts}
+        updated = [
+            replace(a, telegram_chat_id=routes[(a.account_id, a.login)])
+            for a in current.accounts
+        ]
+        return replace(current, keys=keys, accounts=updated)
+    except (OSError, ValueError, KeyError, configparser.Error) as exc:
+        logger.error("delivery_reload_rejected error_class=%s", type(exc).__name__)
+        return None
+
+
 def _build_system_payload(
     *,
     text: str,
@@ -606,6 +644,7 @@ def _run_premium_processor(
         attachments=attachments,
         telegram_chat_id=account.telegram_chat_id,
         telegram_bot_token=config.keys.telegram_bot_token,
+        max_delivery=getattr(config.keys, "max_delivery", None),
         rfc_message_id=rfc_message_id or None,
         in_reply_to=in_reply_to or None,
         references=references or None,
@@ -669,7 +708,7 @@ def _fail_open_process(
         storage=storage, config=config, ctx=ctx, email_id=ctx.email_id
     )
     if guard.before_send() is None:
-        guard.after_send(send_telegram(payload))
+        guard.after_send(_sender(config)(payload))
     logger.error(
         "Fail-open Telegram send status for email %s: %s",
         ctx.email_id,
@@ -907,6 +946,7 @@ def _maybe_send_dead_letter_alert(
     bot_token: str,
     now_utc: datetime,
     context_dead_count: int = 0,
+    max_delivery: MaxDelivery | None = None,
 ) -> bool:
     """One aggregated alert per account per 24 h for dead-lettered mail.
 
@@ -945,7 +985,7 @@ def _maybe_send_dead_letter_alert(
         chat_id=account.telegram_chat_id,
         priority="🔴",
     )
-    result = send_telegram(payload)
+    result = select_sender(max_delivery, send_telegram)(payload)
     delivered = bool(getattr(result, "delivered", False))
     if delivered:
         state.set_dead_letter_alert_at(login, now_utc)
@@ -968,6 +1008,7 @@ def _commit_imap_cursor(
     login: str,
     state: StateManager,
     bot_token: str,
+    max_delivery: MaxDelivery | None = None,
 ) -> None:
     """Move the IMAP cursor once the poll's messages are stored (WP2a)."""
     # getattr: test doubles of ResilientIMAP only implement fetch_new_messages.
@@ -1008,6 +1049,7 @@ def _commit_imap_cursor(
             bot_token=bot_token,
             now_utc=now_utc,
             context_dead_count=context_dead,
+            max_delivery=max_delivery,
         )
     except Exception:
         # The poll itself succeeded; a failed alert must not trigger IMAP backoff.
@@ -1134,7 +1176,7 @@ def _record_delivery_failed(
     email_id = guard.email_id
     error = guard.error or "telegram delivery failed"
     account = _get_account_by_login(config, ctx.account_email)
-    if account:
+    if account and not getattr(config.keys, "max_delivery", None):
         locale = processor_module._resolve_outbound_ui_locale()
         notice = _telegram_delivery_failed_notice(locale=locale)
         payload = _build_system_payload(
@@ -1808,7 +1850,7 @@ def _process_queue(
                         if ctx
                         else None
                     )
-                    if account:
+                    if account and not getattr(config.keys, "max_delivery", None):
                         locale = processor_module._resolve_outbound_ui_locale()
                         notice = _telegram_delivery_failed_detail(
                             locale=locale,
@@ -2259,7 +2301,7 @@ def _process_due_snoozes(*, storage: Storage, config: BotConfig) -> None:
                 locale=ui_locale,
             ),
         )
-        result = send_telegram(payload)
+        result = _sender(config)(payload)
         if result.delivered:
             storage.mark_snooze_delivered(snooze_id=snooze_id)
             if dedup_state == "reserved":
@@ -2397,7 +2439,7 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
 
         mail_health = run_startup_mail_account_healthcheck(
             config,
-            send_telegram,
+            _sender(config),
             return_outcome=True,
         )
         if hasattr(mail_health, "accounts_to_poll"):
@@ -2446,7 +2488,9 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
             launch_chat_id = config.general.admin_chat_id
             if not launch_chat_id and config.accounts:
                 launch_chat_id = config.accounts[0].telegram_chat_id
-            if launch_chat_id:
+            if getattr(config.keys, "max_delivery", None):
+                logger.info("MAX enabled; detailed launch diagnostics stay local")
+            elif launch_chat_id:
                 ok = dispatch_launch_report(
                     config.keys.telegram_bot_token,
                     launch_chat_id,
@@ -2522,6 +2566,8 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
         inbound_state_store = InboundStateStore(processor_module.DB_PATH)
 
         def _build_inbound_stack(current_config: BotConfig):
+            if getattr(current_config.keys, "max_delivery", None):
+                return None, None, frozenset()
             allowed_ids = {
                 chat_id
                 for chat_id in (
@@ -2606,7 +2652,25 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                     if now_mono - last_reload_at >= reload_interval:
                         last_reload_at = now_mono
                         if config_path is None:
-                            pass
+                            if load_config is _ORIGINAL_LOAD_CONFIG and resolved_paths.two_file_mode:
+                                updated = _reload_max_route(resolved_config_dir, config)
+                                if updated is not None:
+                                    inbound = _build_inbound_stack(updated)
+                                    polling_ids = {a.account_id for a in accounts_to_poll}
+                                    accounts_to_poll = [
+                                        a for a in updated.accounts if a.account_id in polling_ids
+                                    ]
+                                    config = updated
+                                    processor.config = config
+                                    configure_pipeline(
+                                        config, processor,
+                                        enable_premium_processor=flags.ENABLE_PREMIUM_PROCESSOR,
+                                    )
+                                    inbound_client, inbound_processor, allowed_chat_ids = inbound
+                                    logger.info(
+                                        "delivery_reloaded channel=%s",
+                                        "MAX" if config.keys.max_delivery else "Telegram",
+                                    )
                         else:
                             try:
                                 reloaded_raw = load_yaml_config(config_path)
@@ -2646,14 +2710,15 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                                         "config_reload_invalid error=%s", error
                                     )
 
-                    try:
-                        run_inbound_polling(
-                            client=inbound_client,
-                            processor=inbound_processor,
-                            state_store=inbound_state_store,
-                        )
-                    except Exception:
-                        logger.exception("telegram_inbound_poll_failed")
+                    if inbound_client is not None:
+                        try:
+                            run_inbound_polling(
+                                client=inbound_client,
+                                processor=inbound_processor,
+                                state_store=inbound_state_store,
+                            )
+                        except Exception:
+                            logger.exception("telegram_inbound_poll_failed")
 
                     for account in accounts_to_poll:
                         login = account.login or "no_login"
@@ -2828,6 +2893,7 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                                     login=login,
                                     state=state,
                                     bot_token=config.keys.telegram_bot_token,
+                                    max_delivery=getattr(config.keys, "max_delivery", None),
                                 )
                                 continue
 
@@ -2846,7 +2912,7 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                                     bot_token=config.keys.telegram_bot_token,
                                     chat_id=account.telegram_chat_id,
                                 )
-                                note_result = send_telegram(note_payload)
+                                note_result = _sender(config)(note_payload)
                                 bootstrap_notice_sent = True
                                 digest_logger.info(
                                     "first_run_bootstrap_notice_sent",
@@ -2941,14 +3007,14 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                                                 bot_token=config.keys.telegram_bot_token,
                                                 chat_id=account.telegram_chat_id,
                                             )
-                                            result = send_telegram(payload)
+                                            result = _sender(config)(payload)
                                             ok = result.delivered
                                             status = (
                                                 "[OK] sent" if ok else "[FAIL] failed"
                                             )
-                                            print(f"      в”‚  Telegram: {status}")
+                                            print(f"      в”‚  Notification: {status}")
                                             logger.info(
-                                                "UID %s: Telegram %s",
+                                                "UID %s: notification %s",
                                                 uid,
                                                 "OK" if ok else "FAIL",
                                             )
@@ -2968,6 +3034,7 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                                 login=login,
                                 state=state,
                                 bot_token=config.keys.telegram_bot_token,
+                                max_delivery=getattr(config.keys, "max_delivery", None),
                             )
                             state.save()
 
@@ -3034,7 +3101,7 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                                     chat_id=account.telegram_chat_id,
                                     priority="🔴",
                                 )
-                                result = send_telegram(payload)
+                                result = _sender(config)(payload)
                                 digest_logger.warning(
                                     "imap_account_alert_sent",
                                     account_id=account.account_id,
@@ -3056,7 +3123,7 @@ def main(config_dir: Path | None = None, *, max_cycles: int | None = None) -> No
                         now=datetime.now().astimezone(),
                         config=config,
                         storage=digest_storage,
-                        telegram_sender=send_telegram,
+                        telegram_sender=_sender(config),
                         logger=digest_logger,
                     )
                 except Exception:

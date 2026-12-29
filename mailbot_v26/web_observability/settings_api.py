@@ -43,6 +43,8 @@ exception: it may write accounts.ini and settings.ini, never the database.
 from __future__ import annotations
 
 import configparser
+import hmac
+import secrets
 import ipaddress
 import logging
 import os
@@ -77,6 +79,10 @@ from mailbot_v26.config_loader import (
 )
 from mailbot_v26.config_yaml import _is_default_weak_web_password
 from mailbot_v26.health import mail_accounts
+from mailbot_v26.max_config import (
+    MAX_SECTION, MaxDelivery, active_max, max_settings, valid_target, valid_token,
+)
+from mailbot_v26.worker import max_sender
 from mailbot_v26.tools.config_bootstrap import (
     ACCOUNTS_TEMPLATE,
     SETTINGS_TEMPLATE,
@@ -374,6 +380,17 @@ def _editor_accounts(parser: configparser.ConfigParser) -> list[dict[str, object
     return rows
 
 
+def _max_state(parser: configparser.ConfigParser | None) -> dict[str, object]:
+    saved = max_settings(parser) if parser is not None else MaxDelivery("", "user_id", "")
+    valid = valid_target(saved.target_type, saved.target_id)
+    return {
+        "enabled": parser is not None and active_max(parser) is not None,
+        "token_set": valid_token(saved.token),
+        "target_type": saved.target_type if valid else "user_id",
+        "target_id": saved.target_id if valid else "",
+    }
+
+
 def _telegram_state(parser: configparser.ConfigParser | None) -> dict[str, object]:
     if parser is None or not parser.has_section("telegram"):
         return {"token_set": False, "chat_id": "", "chat_status": "missing"}
@@ -436,6 +453,7 @@ def _editor_state(app: Any, config_dir: Path, locale: str) -> dict[str, object]:
         "file": "ok",
         "accounts": [],
         "telegram": _telegram_state(None),
+        "max": _max_state(None),
         "issues": [],
         "backups": list_backups(accounts_path),
         "web": _web_state(app, config_dir),
@@ -457,6 +475,7 @@ def _editor_state(app: Any, config_dir: Path, locale: str) -> dict[str, object]:
     inspection = inspect_accounts(parser, settings_present=settings_present)
     state["accounts"] = _editor_accounts(parser)
     state["telegram"] = _telegram_state(parser)
+    state["max"] = _max_state(parser)
     state["issues"] = _issue_dicts(list(all_issues(inspection)), locale)
     return state
 
@@ -710,6 +729,35 @@ def _telegram_edits(telegram: object, issues: _Issues) -> list[Edit]:
     return edits
 
 
+def _max_edits(parser: configparser.ConfigParser, data: object, issues: _Issues) -> list[Edit]:
+    if data is None:
+        return []
+    allowed = {"enabled", "bot_token", "target_type", "target_id"}
+    if not isinstance(data, dict) or set(data) - allowed or not isinstance(data.get("enabled"), bool):
+        issues.add("bad_request", MAX_SECTION)
+        return []
+    if not data["enabled"]:
+        return [SetValue(MAX_SECTION, "enabled", "false")] if active_max(parser) else []
+    saved = max_settings(parser)
+    token = data.get("bot_token")
+    kind = data.get("target_type", saved.target_type)
+    target_id = data.get("target_id", saved.target_id)
+    if not valid_token(saved.token if token in (None, "") else token):
+        issues.add("max_token", MAX_SECTION, "bot_token")
+    if not valid_target(kind, target_id):
+        issues.add("max_target", MAX_SECTION, "target_id")
+    if issues.blocking:
+        return []
+    edits: list[Edit] = [
+        SetValue(MAX_SECTION, "enabled", "true"),
+        SetValue(MAX_SECTION, "target_type", kind),
+        SetValue(MAX_SECTION, "target_id", target_id),
+    ]
+    if token:
+        edits.append(SetValue(MAX_SECTION, "bot_token", token))
+    return edits
+
+
 @dataclass(frozen=True)
 class _Plan:
     candidate: bytes | None
@@ -758,6 +806,7 @@ def _plan(base: bytes | None, body: dict[str, Any], *, settings_present: bool) -
     parser = parse_accounts_text(raw.decode("utf-8-sig"))
     edits = _account_edits(parser, body.get("changes", []), issues)
     edits += _telegram_edits(body.get("telegram"), issues)
+    edits += _max_edits(parser, body.get("max"), issues)
     if issues.blocking or not edits:
         return _Plan(None, issues.items, issues.blocking, [])
     try:
@@ -783,7 +832,13 @@ def _plan(base: bytes | None, body: dict[str, Any], *, settings_present: bool) -
         return _Plan(None, issues.items, issues.blocking, [])
     before = set(all_issues(inspect_accounts(parser, settings_present=settings_present)))
     after_parser = parse_accounts_text(candidate.decode("utf-8-sig"))
-    after = all_issues(inspect_accounts(after_parser, settings_present=settings_present))
+    inspected = inspect_accounts(after_parser, settings_present=settings_present)
+    after = all_issues(inspected)
+    if active_max(parser) and not active_max(after_parser):
+        if not inspected.token_set or inspected.default_chat == "invalid" or any(
+            mailbox.chat_status != "set" for mailbox in inspected.mailboxes
+        ):
+            issues.add("max_telegram", MAX_SECTION)
     # A change is refused only for a new problem in a section it touches:
     # what is already wrong elsewhere (a missing token while the first
     # mailbox is added) stays a hint on the status page.
@@ -1316,6 +1371,76 @@ def register_settings_routes(app: Any, *, config_dir: Path | None) -> None:
         if code == "BUSY":
             return _error(429, "BUSY")
         return _json({"ok": code == "OK", "code": code})
+
+    @app.route("/api/settings/max/test", methods=["POST"])
+    def api_settings_test_max():
+        denial = _write_denial(app)
+        if denial is not None:
+            return denial
+        folder, body = _config_dir(app), _body()
+        if folder is None:
+            return _error(503, "NO_CONFIG_DIR")
+        if not body or body.get("action") not in ("connect", "lookup", "send"):
+            return _error(400, "BAD_REQUEST")
+        action = body["action"]
+        token = body.get("bot_token")
+        if token in (None, ""):
+            try:
+                raw = _read_bytes(folder / "accounts.ini") or b""
+                token = max_settings(parse_accounts_text(raw.decode("utf-8-sig"))).token
+            except (UnicodeDecodeError, configparser.Error):
+                return _error(409, "FILE_UNREADABLE")
+        if not valid_token(token):
+            return _error(422, "max_token")
+        kind, target_id = body.get("target_type"), body.get("target_id")
+        if action == "send" and not valid_target(kind, target_id):
+            return _error(422, "max_target")
+        limited = _rate_limited(app, f"max-{action}")
+        if limited is not None:
+            return limited
+
+        # Only a random seed and its expiry go into the signed session cookie.
+        # A different bot token cannot claim a start event for this link.
+        if action == "connect":
+            web_app.session.pop("max_pair", None)
+        seed, expiry = web_app.session.get("max_pair") or (secrets.token_hex(20), 0)
+        if action == "lookup" and expiry < time.time():
+            return _error(422, "max_expired")
+        nonce = hmac.digest(token.encode(), seed.encode(), "sha256").hex()
+        message = text("max.test_message", _locale(app))
+        result: dict[str, str] = {}
+
+        def probe() -> str:
+            try:
+                if action == "connect":
+                    name = max_sender.bot_username(token)
+                    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", name):
+                        return "max_api"
+                    result["url"] = f"https://max.ru/{name}?start={nonce}"
+                elif action == "lookup":
+                    found = max_sender.lookup_user(token, nonce)
+                    if not valid_target("user_id", found):
+                        return "max_target"
+                    result["target_id"] = found
+                else:
+                    sent = max_sender.send_max(MaxDelivery(token, kind, target_id), message)
+                    if not sent.delivered:
+                        return "max_unknown" if sent.maybe_delivered else (sent.error or "max_api")
+            except max_sender.MaxError as exc:
+                return exc.code
+            return "OK"
+
+        code = _run_with_deadline(app, "max", probe)
+        if code == "TIMEOUT" and action == "send":
+            code = "max_unknown"
+        logger.info("settings_max_test action=%s code=%s", action, code)
+        if code != "OK":
+            return _error(429 if code == "BUSY" else 422, code)
+        if action == "connect":
+            web_app.session["max_pair"] = [seed, time.time() + 600]
+        elif action == "lookup":
+            web_app.session.pop("max_pair", None)
+        return _json({"ok": True, **result})
 
     @app.route("/api/settings/telegram/test", methods=["POST"])
     def api_settings_test_telegram():

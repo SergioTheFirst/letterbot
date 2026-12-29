@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -156,9 +157,12 @@ def _run() -> None:
         if args.command == "config-ready":
             from mailbot_v26.tools.config_bootstrap import run_config_ready
 
-            sys.exit(
-                run_config_ready(Path(args.config_dir), verbose=bool(args.verbose))
-            )
+            folder = Path(args.config_dir)
+            if os.environ.get("LETTERBOT_SETUP_WEB") == "1":
+                from mailbot_v26.tools.dashboard_setup import configure_if_needed
+
+                configure_if_needed(folder)
+            sys.exit(run_config_ready(folder, verbose=bool(args.verbose)))
 
         if args.command == "backup":
             from mailbot_v26.tools.backup import run_backup

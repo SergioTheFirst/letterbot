@@ -111,6 +111,7 @@
 
   var accountForm = root.querySelector("[data-account-form]");
   var telegramForm = root.querySelector("[data-telegram-form]");
+  var maxForm = root.querySelector("[data-max-form]");
   var historyPanel = root.querySelector("[data-history]");
   var editorMessage = root.querySelector("[data-editor-message]");
 
@@ -212,6 +213,10 @@
   function hidePanels() {
     show(accountForm, false);
     show(telegramForm, false);
+    show(maxForm, false);
+    maxButton.setAttribute("aria-expanded", "false");
+    maxForm.elements.bot_token.value = "";
+    showPair("");
     show(historyPanel, false);
   }
 
@@ -275,7 +280,7 @@
       return;
     }
     if (result.status === 200 && data.ok) {
-      rememberFlash(savedText(data));
+      rememberFlash(form === maxForm ? t("editor.max_saved", { time: data.saved_at }) : savedText(data));
       window.location.reload();
       return;
     }
@@ -433,6 +438,7 @@
     var custom = !!(account && account.chat_source === "mailbox");
     fields.telegram_chat_id.value = custom ? account.chat_id : "";
     setChatMode(custom ? "custom" : "default");
+    show(accountForm.querySelector(".settings-chat"), !(state.max && state.max.enabled));
     syncOutlook();
     showIssues(accountForm, []);
     say(accountForm.querySelector("[data-form-message]"), "");
@@ -449,6 +455,9 @@
       use_ssl: fields.use_ssl.checked,
       telegram_chat_id: fields.chat_mode.value === "custom" ? fields.telegram_chat_id.value.trim() : ""
     };
+    if (state.max && state.max.enabled) {
+      delete values.telegram_chat_id;
+    }
     if (editing.op === "update" && !values.login) {
       delete values.login;
     }
@@ -604,6 +613,146 @@
     );
   });
 
+  /* ---------- MAX: pair a private chat by link, or enter an ID manually */
+
+  var maxButton = root.querySelector('[data-action="max"]');
+  var maxMessage = maxForm.querySelector("[data-form-message]");
+  var maxLink = maxForm.querySelector("[data-max-link]");
+  var maxManual = maxForm.querySelector("details");
+  var maxConnect = maxForm.querySelector('[data-action="max-connect"]');
+  var maxSave = maxForm.querySelector('[data-action="max-save"]');
+
+  function showPair(url) {
+    if (url) {
+      maxLink.href = url;
+    } else {
+      maxLink.removeAttribute("href");
+    }
+    show(maxForm.querySelector("[data-max-pair]"), !!url);
+  }
+
+  function syncMaxTarget() {
+    var fields = maxForm.elements;
+    var id = fields.target_id.value.trim();
+    var kind = fields.target_type.value === "chat_id" ? "editor.max_chat" : "editor.max_user";
+    maxManual.querySelector("summary").textContent = id ? t(kind) + " · " + id : t("editor.max_manual");
+    show(maxForm.querySelector('[data-action="max-send"]'), !!id);
+    show(maxSave, !!id);
+  }
+
+  function openMax() {
+    hidePanels();
+    var saved = state.max;
+    setSecret(maxForm, "bot_token", saved.token_set);
+    maxForm.elements.target_type.value = saved.target_type || "user_id";
+    maxForm.elements.target_id.value = saved.target_id || "";
+    maxManual.open = false;
+    syncMaxTarget();
+    maxSave.textContent = t(saved.enabled ? "editor.save" : "editor.max_enable");
+    show(maxForm.querySelector('[data-action="max-disable"]'), saved.enabled);
+    showIssues(maxForm, []);
+    say(maxMessage, "");
+    show(maxForm, true);
+    maxButton.setAttribute("aria-expanded", "true");
+    (saved.token_set ? maxConnect : maxForm.elements.bot_token).focus();
+  }
+
+  maxForm.addEventListener("input", function (event) {
+    if (event.target.name === "bot_token") {
+      maxForm.elements.target_id.value = "";
+    }
+    showPair("");
+    syncMaxTarget();
+    say(maxMessage, "");
+    showIssues(maxForm, []);
+  });
+
+  function maxRequest(button, action) {
+    var lock = maxForm.querySelector("fieldset");
+    if (lock.disabled) {
+      return;
+    }
+    var saving = action === "save" || action === "disable";
+    var body = {};
+    var token = secretValue(maxForm, "bot_token").trim();
+    if (action !== "disable") {
+      if (!token && !maxForm.elements.bot_token.hidden) {
+        say(maxMessage, t("editor.max_token"), "error");
+        maxForm.elements.bot_token.focus();
+        return;
+      }
+      if (token) {
+        body.bot_token = token;
+      }
+      if (action === "send" || action === "save") {
+        body.target_type = maxForm.elements.target_type.value;
+        body.target_id = maxForm.elements.target_id.value.trim();
+      }
+    }
+    if (saving) {
+      body.enabled = action === "save";
+      body = { etag: state.etag, changes: [], max: body };
+    } else {
+      body.action = action;
+    }
+    maxButton.disabled = lock.disabled = true;
+    var done = busy(button, t(saving ? "editor.saving" : "editor.testing"));
+    var url = saving ? "/api/settings/accounts" : "/api/settings/max/test";
+    api("POST", url, body).then(function (result) {
+      done();
+      maxButton.disabled = lock.disabled = false;
+      var data = result.data;
+      if (saving) {
+        handleSave(result, maxForm, maxMessage);
+        return;
+      }
+      if (maxForm.hidden) {
+        return;
+      }
+      if (result.status !== 200 || !data.ok) {
+        var code = data.code || "max_api";
+        var key = TEXTS["editor." + code] ? "editor." + code : "editor.result." + code;
+        say(maxMessage, t(TEXTS[key] ? key : "editor.request_failed"), "error");
+        return;
+      }
+      if (action === "connect") {
+        if (typeof data.url !== "string" || data.url.indexOf("https://max.ru/") !== 0) {
+          say(maxMessage, t("editor.max_api"), "error");
+          return;
+        }
+        maxForm.elements.target_id.value = "";
+        syncMaxTarget();
+        maxManual.open = false;
+        showPair(data.url);
+        say(maxMessage, "");
+        maxLink.focus();
+      } else if (action === "lookup") {
+        maxForm.elements.target_type.value = "user_id";
+        maxForm.elements.target_id.value = data.target_id;
+        showPair("");
+        syncMaxTarget();
+        say(maxMessage, t("editor.max_found"), "ok");
+        maxForm.querySelector('[data-action="max-send"]').focus();
+      } else {
+        say(maxMessage, t("editor.max_sent"), "ok");
+      }
+    }, function () {
+      done();
+      maxButton.disabled = lock.disabled = false;
+      say(maxMessage, t(action === "send" ? "editor.max_unknown" : "editor.request_failed"), "error");
+    });
+  }
+
+  maxForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    submitted = true;
+    if (maxSave.hidden) {
+      maxRequest(maxConnect, "connect");
+    } else {
+      maxRequest(maxSave, "save");
+    }
+  });
+
   /* ---------- toolbar and row actions */
 
   root.addEventListener("click", function (event) {
@@ -616,6 +765,12 @@
       openAccount(null);
     } else if (action === "telegram") {
       openTelegram();
+    } else if (action === "max") {
+      openMax();
+    } else if (action === "max-connect" || action === "max-lookup" || action === "max-send") {
+      maxRequest(target, action.slice(4));
+    } else if (action === "max-disable" && window.confirm(t("editor.max_confirm"))) {
+      maxRequest(target, "disable");
     } else if (action === "history") {
       hidePanels();
       renderHistory();
@@ -786,6 +941,8 @@
     show(toolbar, true);
     toolbar.querySelector('[data-action="add"]').disabled = !readable;
     toolbar.querySelector('[data-action="telegram"]').disabled = !readable;
+    maxButton.disabled = !readable || !state.max;
+    maxButton.textContent = t(state.max && state.max.enabled ? "editor.max_on" : "editor.max");
     if (!readable) {
       say(editorMessage, t("editor.file_problem"), "error");
     }

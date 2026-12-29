@@ -38,6 +38,7 @@ from typing import Iterable, Mapping
 from mailbot_v26.account_identity import normalize_login
 from mailbot_v26.config.ini_utils import new_user_ini_parser
 from mailbot_v26.config_loader import ACCOUNT_ID_PATTERN, parse_telegram_chat_id
+from mailbot_v26.max_config import MAX_SECTION, active_max, valid_token, valid_target
 from mailbot_v26.events.contract import EventType
 from mailbot_v26.storage.sqlite_uri import sqlite_readonly_uri
 from mailbot_v26.web_observability.settings_text import (
@@ -48,7 +49,7 @@ from mailbot_v26.web_observability.settings_text import (
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_SECTIONS = frozenset({"telegram", "cloudflare", "gigachat", "llm"})
+SYSTEM_SECTIONS = frozenset({"telegram", "cloudflare", "gigachat", "llm", MAX_SECTION})
 EXAMPLE_SECTION = "example_account"
 PLACEHOLDER = "CHANGE_ME"
 ACCOUNTS_URL = "/accounts"
@@ -98,6 +99,7 @@ _MAILBOX_READ_KEYS = frozenset(
 )
 _SYSTEM_READ_KEYS = {
     "telegram": frozenset({"bot_token", "chat_id"}),
+    MAX_SECTION: frozenset({"bot_token", "target_id", "target_type", "enabled"}),
     "cloudflare": frozenset({"account_id", "api_token"}),
 }
 # Key names the page may show: those Letterbot reads from accounts.ini
@@ -241,6 +243,7 @@ class AccountsFile:
     token_set: bool = False
     default_chat: str = "missing"
     issues: tuple[ConfigIssue, ...] = ()
+    max_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -491,7 +494,10 @@ def _inspect_mailbox(
         issues.append(ConfigIssue("bad_section_name", section))
     issues.extend(issue for issue in (port_issue, ssl_issue) if issue is not None)
 
-    chat_status, chat_source, chat_issues = _mailbox_chat(parser, section, default_chat)
+    if active_max(parser):
+        chat_status, chat_source, chat_issues = default_chat, "max", []
+    else:
+        chat_status, chat_source, chat_issues = _mailbox_chat(parser, section, default_chat)
     # validate_telegram_contract only sees mailboxes load_accounts_config kept.
     loaded = (
         valid_name
@@ -543,7 +549,13 @@ def _inspect(
     else:
         # Reported as percent_sign on [telegram].
         default_chat, default_code = "invalid", ""
-    if default_code:
+    destination = active_max(parser)
+    if destination:
+        token_set = valid_token(destination.token)
+        default_chat = "set" if valid_target(destination.target_type, destination.target_id) else "invalid"
+        if destination.error:
+            system_issues.append(ConfigIssue(destination.error, MAX_SECTION, blocking=True))
+    elif default_code:
         system_issues.append(
             ConfigIssue(
                 default_code,
@@ -568,7 +580,7 @@ def _inspect(
             default_chat=default_chat,
             issues=(ConfigIssue("no_mailboxes", blocking=True), *file_issues),
         )
-    if not token_set:
+    if not destination and not token_set:
         system_issues.append(
             ConfigIssue("token_missing", "telegram", "bot_token", blocking=True)
         )
@@ -579,6 +591,7 @@ def _inspect(
         token_set=token_set,
         default_chat=default_chat,
         issues=(*file_issues, *system_issues),
+        max_enabled=bool(destination),
     )
 
 
@@ -918,6 +931,8 @@ def _server_text(entry: MailboxEntry, locale: str) -> str:
 
 
 def _chat_label(status: str, source: str, locale: str) -> str:
+    if source == "max" and status == "set":
+        return text("accounts.max.active", locale)
     if status == "set":
         return text("chat.set_default" if source == "default" else "chat.set_mailbox", locale)
     return text(f"chat.{status}", locale)
@@ -1079,9 +1094,9 @@ def _telegram(accounts_file: AccountsFile, locale: str) -> dict[str, object]:
         entry.chat_status != "set" for entry in accounts_file.mailboxes
     )
     hints: list[str] = []
-    if not accounts_file.token_set:
+    if not accounts_file.token_set and not accounts_file.max_enabled:
         hints.append(text("accounts.telegram.hint_token", locale))
-    if chat_problem:
+    if chat_problem and not accounts_file.max_enabled:
         hints.append(text("accounts.telegram.hint_chat", locale))
     if not accounts_file.token_set or accounts_file.default_chat == "invalid":
         severity = "danger"
@@ -1158,7 +1173,7 @@ def build_accounts_status(
         "startup_blocked": startup_blocked,
         "blocking": blocking,
         "summary": _summary(accounts_file.state, rows, startup_blocked, locale),
-        "telegram": _telegram(accounts_file, locale),
+        ("max" if accounts_file.max_enabled else "telegram"): _telegram(accounts_file, locale),
         "accounts": rows,
         "cards": _cards(accounts_file, rows, locale),
     }
@@ -1204,7 +1219,7 @@ def build_home_card(status: Mapping[str, object], locale: str) -> dict[str, obje
     """Small Home-page card: 'Mailboxes: 2 OK · 1 needs attention'."""
     summary = status.get("summary")
     summary = summary if isinstance(summary, Mapping) else {}
-    telegram = status.get("telegram")
+    telegram = status.get("max") or status.get("telegram")
     telegram = telegram if isinstance(telegram, Mapping) else {}
     file_info = status.get("file")
     file_state = file_info.get("state") if isinstance(file_info, Mapping) else None

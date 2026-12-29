@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterable, List, Optional
 from mailbot_v26.config.ini_utils import read_user_ini_with_defaults
 from mailbot_v26.config.paths import resolve_config_paths, resolve_db_path
 from mailbot_v26.account_identity import normalize_login
+from mailbot_v26.max_config import MAX_SECTION, MaxDelivery, active_max
 
 # Canonical project support URLs - immutable, not overridable by config.
 _PROJECT_SUPPORT_URL = "https://boosty.to/personalbot/donate?qr=true"
@@ -66,6 +67,7 @@ class KeysConfig:
     telegram_chat_id: str = ""
     cf_account_id: str = ""
     cf_api_token: str = ""
+    max_delivery: MaxDelivery | None = None
 
 
 @dataclass
@@ -251,10 +253,11 @@ def load_accounts_config(base_dir: Path = CONFIG_DIR) -> List[AccountConfig]:
     parser = _read_config_file(base_dir / "accounts.ini")
     telegram_section = parser["telegram"] if "telegram" in parser else {}
     global_chat_id = str(telegram_section.get("chat_id", "")).strip()
+    destination = active_max(parser)
     accounts: List[AccountConfig] = []
     invalid_ids: list[str] = []
     for section_name in parser.sections():
-        if section_name in {"telegram", "cloudflare", "gigachat", "llm"}:
+        if section_name in {"telegram", "cloudflare", "gigachat", "llm", MAX_SECTION}:
             continue
         if not ACCOUNT_ID_PATTERN.fullmatch(section_name):
             invalid_ids.append(section_name)
@@ -270,7 +273,8 @@ def load_accounts_config(base_dir: Path = CONFIG_DIR) -> List[AccountConfig]:
                 host=section.get("host", ""),
                 port=section.getint("port", fallback=993),
                 use_ssl=section.getboolean("use_ssl", fallback=True),
-                telegram_chat_id=(
+                # Legacy grouping and reservation columns hold the active route.
+                telegram_chat_id=destination.scope if destination else (
                     section.get("telegram_chat_id", fallback="") or global_chat_id
                 ).strip(),
             )
@@ -370,9 +374,11 @@ def load_keys_config(base_dir: Path = CONFIG_DIR) -> KeysConfig:
 
     telegram = parser["telegram"] if "telegram" in parser else {}
     cloudflare = parser["cloudflare"] if "cloudflare" in parser else {}
+    destination = active_max(accounts_parser)
     return KeysConfig(
-        telegram_bot_token=str(telegram.get("bot_token", "")),
-        telegram_chat_id=str(telegram.get("chat_id", "")).strip(),
+        max_delivery=destination,
+        telegram_bot_token="" if destination else str(telegram.get("bot_token", "")),
+        telegram_chat_id="" if destination else str(telegram.get("chat_id", "")).strip(),
         cf_account_id=str(cloudflare.get("account_id", "")),
         cf_api_token=str(cloudflare.get("api_token", "")),
     )
@@ -392,6 +398,13 @@ def _telegram_chat_id_format_hint() -> str:
 
 
 def validate_telegram_contract(config: BotConfig, *, config_dir: Path) -> list[str]:
+    destination = getattr(config.keys, "max_delivery", None)
+    if destination:
+        if destination.error:
+            return ["Invalid MAX bot token or recipient. Check Settings → MAX."]
+        for account in config.accounts:
+            account.telegram_chat_id = destination.scope
+        return []
     errors: list[str] = []
     token = str(config.keys.telegram_bot_token or "").strip()
 

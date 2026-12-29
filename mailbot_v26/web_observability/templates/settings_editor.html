@@ -10,6 +10,7 @@
   <div class="settings-toolbar" data-editor-toolbar hidden>
     <button type="button" data-action="add">{{ st('editor.add') }}</button>
     <button type="button" class="ghost" data-action="telegram">{{ st('editor.telegram') }}</button>
+    <button type="button" class="ghost" data-action="max" aria-controls="max-form" aria-expanded="false">{{ st('editor.max') }}</button>
     <button type="button" class="ghost" data-action="history">{{ st('editor.history') }}</button>
   </div>
   <ul class="settings-editor-list" data-account-list></ul>
@@ -70,6 +71,56 @@
       <button type="submit" data-action="save-account">{{ st('editor.save') }}</button>
       <button type="button" class="ghost" data-action="cancel">{{ st('editor.cancel') }}</button>
     </div>
+  </form>
+
+  <form class="settings-form" id="max-form" data-max-form hidden novalidate autocomplete="off">
+    <h3>{{ st('accounts.max.title') }}</h3>
+    <p>{{ st('editor.max_intro') }}</p>
+    <fieldset class="settings-chat" aria-label="{{ st('accounts.max.title') }}">
+      <div class="settings-field">
+        <label for="sm-token">{{ st('accounts.max.token') }}</label>
+        <div class="settings-secret" data-secret="bot_token">
+          <span class="status-pill success" data-secret-saved hidden>{{ st('editor.tg_token_saved') }}</span>
+          <button type="button" class="ghost" data-secret-replace hidden>{{ st('editor.replace') }}</button>
+          <input id="sm-token" name="bot_token" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" aria-describedby="sm-token-hint">
+        </div>
+        <p class="hint" id="sm-token-hint">
+          <a href="https://business.max.ru/" target="_blank" rel="noopener noreferrer">{{ st('editor.max_token_link') }}</a>.
+          {{ st('editor.max_token_hint') }}
+        </p>
+      </div>
+      <button type="button" data-action="max-connect">{{ st('editor.max_connect') }}</button>
+      <div data-max-pair hidden>
+        <p><a data-max-link target="_blank" rel="noopener noreferrer">{{ st('editor.max_link') }}</a></p>
+        <p>{{ st('editor.max_hint') }}</p>
+        <button type="button" data-action="max-lookup">{{ st('editor.max_lookup') }}</button>
+      </div>
+      <details class="settings-max-target">
+        <summary>{{ st('editor.max_manual') }}</summary>
+        <div class="settings-field-row">
+          <div class="settings-field">
+            <label for="sm-type">{{ st('accounts.max.target') }}</label>
+            <select id="sm-type" name="target_type">
+              <option value="user_id">{{ st('editor.max_user') }}</option>
+              <option value="chat_id">{{ st('editor.max_chat') }}</option>
+            </select>
+          </div>
+          <div class="settings-field">
+            <label for="sm-id">{{ st('editor.max_id') }}</label>
+            <input id="sm-id" name="target_id" type="text" maxlength="20" spellcheck="false" aria-describedby="sm-id-hint">
+            <p class="hint" id="sm-id-hint">{{ st('editor.max_id_hint') }}</p>
+          </div>
+        </div>
+      </details>
+      <ul class="settings-issues-list" data-form-issues></ul>
+      <p class="settings-message" role="status" aria-live="polite" data-form-message></p>
+      <div class="settings-actions">
+        <button type="button" class="ghost" data-action="max-send" hidden>{{ st('editor.max_send') }}</button>
+        <button type="submit" data-action="max-save" hidden>{{ st('editor.max_enable') }}</button>
+        <button type="button" class="ghost" data-action="max-disable" hidden>{{ st('editor.max_disable') }}</button>
+        <button type="button" class="ghost" data-action="cancel">{{ st('editor.cancel') }}</button>
+      </div>
+    </fieldset>
   </form>
 
   <form class="settings-form" data-telegram-form hidden novalidate autocomplete="off">
